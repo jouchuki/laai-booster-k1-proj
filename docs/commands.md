@@ -315,6 +315,9 @@ uv run --group train mjpython scripts/play.py LAAI-K1-Walk-Flat \
   --device cpu --num-envs 1 --viewer native
 ```
 
+Add `--forward-speed MPS` to hold a fixed forward command during playback of velocity-command
+tasks. The [Shaped bike example](../README.md#watch-the-trained-bike-driving-policies) uses 1.0 m/s.
+
 For mjlab's browser viewer, both platforms use `uv run --group train python`
 with `--viewer viser` instead. This is separate from Booster's `deploy.py` viewer.
 
@@ -677,12 +680,14 @@ for zero actions. The run has learned to balance where `beats_zero_action_at_mps
 
 ## Train the bike-walking tasks
 
-`LAAI-K1-Push-Puky-Simple`, `LAAI-K1-Push-Puky-Shaped`, `LAAI-K1-Push-Puky-Simple-Symmetric` and
-`LAAI-K1-Push-Puky-Simple-Weight-On-Saddle` push the free bike along a straight line at a
-commanded speed, with a minimal reward, a shaped one, the minimal one plus a left-right foot
-balance term, and the minimal one with 75% instead of 50% of the body weight on the saddle.
-`LAAI-K1-Push-Puky-Simple-Mirror` uses the minimal reward and trains PPO on left-right mirrored
-copies of every sample. Setup and metrics:
+`LAAI-K1-Push-Puky-Simple`, `LAAI-K1-Push-Puky-Shaped` and `LAAI-K1-Push-Puky-Form` push the
+free bike along a straight line at a commanded speed, with a minimal, a shaped, and a shaped
+plus riding-form reward. Three variants of the minimal reward test single changes:
+`LAAI-K1-Push-Puky-Simple-Symmetric` adds a left-right foot balance term,
+`LAAI-K1-Push-Puky-Simple-Weight-On-Saddle` asks for 75% instead of 50% of the body weight on
+the saddle, and `LAAI-K1-Push-Puky-Simple-Mirror` trains PPO on left-right mirrored copies of
+every sample. `LAAI-K1-Push-Puky-Steer` uses the riding-form rewards but also follows a
+commanded turn rate, like the walk policy's joystick. Setup and metrics:
 [experiments/push/README.md](../experiments/push/README.md). Output goes to `logs/laai_push/`.
 
 ### Linux GPU cluster: smoke job, then both runs on Hex
@@ -720,15 +725,97 @@ The mirrored-training run, also compared with the simple run:
 sbatch --job-name=push-simple-mirror cluster/train.slurm LAAI-K1-Push-Puky-Simple-Mirror --agent.run-name simple-mirror-run1
 ```
 
+The riding-form task (shaped rewards plus trunk-to-bike, leg band, bike collision and step
+symmetry):
+
+```bash
+sbatch --job-name=push-form cluster/train.slurm LAAI-K1-Push-Puky-Form --agent.run-name form-run1
+```
+
+The steering task (forward speed and turn rate; its evaluation adds turning cases):
+
+```bash
+sbatch --job-name=push-steer cluster/train.slurm LAAI-K1-Push-Puky-Steer --agent.run-name steer-run1
+```
+
 ### Linux and macOS: CPU smoke run
 
 ```bash
 uv run --group train python scripts/train.py LAAI-K1-Push-Puky-Shaped --gpu-ids None --env.scene.num-envs 8 --agent.max-iterations 2 --agent.logger tensorboard
 ```
 
-Use `LAAI-K1-Push-Puky-Simple-Symmetric`, `LAAI-K1-Push-Puky-Simple-Weight-On-Saddle` or
-`LAAI-K1-Push-Puky-Simple-Mirror` in place of `LAAI-K1-Push-Puky-Shaped` to smoke-test those
-tasks.
+Use `LAAI-K1-Push-Puky-Simple-Symmetric`, `LAAI-K1-Push-Puky-Simple-Weight-On-Saddle`,
+`LAAI-K1-Push-Puky-Simple-Mirror` or `LAAI-K1-Push-Puky-Form` in place of
+`LAAI-K1-Push-Puky-Shaped` to smoke-test those tasks.
+
+The steering task:
+
+```bash
+uv run --group train python scripts/train.py LAAI-K1-Push-Puky-Steer --gpu-ids None --env.scene.num-envs 8 --agent.max-iterations 2 --agent.logger tensorboard
+```
+
+## Sweep the push rewards
+
+Which reward terms, at which weights, the push task needs; stages, gates and ranking:
+[experiments/push/README.md](../experiments/push/README.md#reward-sweep). Every run trains
+`LAAI-K1-Push-Puky-Form` (or, with `--task LAAI-K1-Push-Puky-Steer`, the steering task) with
+weights overridden on the command line.
+
+### Linux GPU cluster: one stage on Hex
+
+From the repository root on the login node. List the runs, check them with SLURM, then submit
+(24 GPU jobs for the `groups` stage at 2 seeds):
+
+```bash
+uv run --no-sync --group train python scripts/sweep_push.py plan groups
+```
+
+```bash
+uv run --no-sync --group train python scripts/sweep_push.py submit groups --seeds 2 --test-only
+```
+
+```bash
+uv run --no-sync --group train python scripts/sweep_push.py submit groups --seeds 2
+```
+
+When the jobs finish, rank them (the folder is printed at submission):
+
+```bash
+uv run --no-sync --group train python scripts/sweep_push.py collect logs/laai_push/sweeps/<sweep>
+```
+
+Then the next stage from the simplest passing set, for example:
+
+```bash
+uv run --no-sync --group train python scripts/sweep_push.py submit terms --base simple+gait+motors --seeds 2
+```
+
+The same stages for the steering task (`plan`, `submit` and its options all take `--task`):
+
+```bash
+uv run --no-sync --group train python scripts/sweep_push.py submit groups --task LAAI-K1-Push-Puky-Steer --seeds 2 --test-only
+```
+
+```bash
+uv run --no-sync --group train python scripts/sweep_push.py submit groups --task LAAI-K1-Push-Puky-Steer --seeds 2
+```
+
+`--cpu` submits to `cluster/train_cpu.slurm` instead; `--time`, `--num-envs`,
+`--iterations` and `--init-policy-from` apply to every run; `--only a,b` keeps some configs.
+
+### Linux and macOS: local smoke sweep
+
+Trains each run here, one after another (2 iterations, 8 environments, TensorBoard only):
+
+```bash
+uv run --group train python scripts/sweep_push.py submit groups --local --only simple,all --seeds 1 --iterations 2
+```
+
+The steering task:
+
+```bash
+uv run --group train python scripts/sweep_push.py submit groups --task LAAI-K1-Push-Puky-Steer --local --only simple --seeds 1 --iterations 2
+```
 
 ## Compare the trained free-bike policies locally
 
