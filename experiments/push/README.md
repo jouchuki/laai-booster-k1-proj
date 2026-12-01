@@ -2,11 +2,13 @@
 
 Both policies completed training and simulation evaluation on Hex on 2026-11-24
 ([results](#runs)). Robot testing is pending. `LAAI-K1-Push-Puky-Simple-Symmetric` and
-`LAAI-K1-Push-Puky-Simple-Weight-On-Saddle` (added 2026-11-26) have not been trained yet.
+`LAAI-K1-Push-Puky-Simple-Weight-On-Saddle` and `LAAI-K1-Push-Puky-Simple-Mirror` (added
+2026-11-26) have not been trained yet.
 
 The K1 sits on the unsupported Puky (the free bike of [sit_free](../sit_free/README.md)) and
-pushes it along with its feet at a commanded forward speed, on the line it started on. Four
-tasks train on exactly the same scene and command, and differ only in their rewards:
+pushes it along with its feet at a commanded forward speed, on the line it started on. Five
+tasks train on exactly the same scene and command, and differ only in their rewards or, for
+Mirror, in how PPO uses its samples:
 
 | Task | Rewards |
 |---|---|
@@ -14,10 +16,12 @@ tasks train on exactly the same scene and command, and differ only in their rewa
 | `LAAI-K1-Push-Puky-Shaped` | The same 5, plus 10 terms for the gait, the posture and the motor load |
 | `LAAI-K1-Push-Puky-Simple-Symmetric` | Built on Simple: the same 5, plus 1 term, both feet on the floor for similar shares of time |
 | `LAAI-K1-Push-Puky-Simple-Weight-On-Saddle` | Built on Simple: the same 5, with the saddle reward full only from 75% of the body weight on the saddle (Simple: 50%) |
+| `LAAI-K1-Push-Puky-Simple-Mirror` | Built on Simple: the same 5 rewards; PPO also trains on the left-right mirror image of every sample |
 
 | File | What |
 |---|---|
-| `task.py` | All four mjlab tasks |
+| `task.py` | All five mjlab tasks |
+| `symmetry.py` | Left-right mirror of the observations and actions (Simple-Mirror) |
 | `evaluate.py` | The final test, identical for all tasks |
 | `runner.py` | Runs that test at the last checkpoint and logs it |
 | `export.py` | Export to booster_deploy's policy format (all tasks have the same interface) |
@@ -93,13 +97,26 @@ simple run already rested 0.80 of its weight on the saddle in training (0.87 in 
 evaluation), so this tests whether a stricter target changes the gait, not whether the robot
 sits down.
 
+**Simple-Mirror** keeps the simple rewards and changes the training instead: rsl_rl's symmetry
+extension (Mittal et al., "Symmetry Considerations for Learning Task Symmetric Robot Policies",
+ICRA 2024) adds the left-right mirror image of every sample to each PPO mini-batch, so the policy
+and the critic learn that a situation and its mirror image call for mirrored actions. Unlike
+`foot_balance`, it adds no reward term. The mirror (`symmetry.py`) swaps left and right joints,
+flips the sign of roll and yaw joints and of every sideways quantity (sideways velocity,
+roll and yaw rates, the sideways gravity component, the line offset and heading), and swaps the
+feet contacts. Joint positions and actions are mirrored as deviations from each side's seated
+pose: the legs' seated pose is exactly symmetric, the arms' differs by up to 0.18 rad because
+the hands are welded to the scanned grips, and the bike scan need not be exactly symmetric, so
+the mirrored situations are close to, not exactly, physically mirrored. `Loss/symmetry` in the
+training logs measures how far the policy is from symmetric (it is logged, not trained on).
+
 Not used in any task: `alive`, `joint_acc_l2`, `joint_torques_l2`, `bike_tilt_rate` (they
 added little in the free-bike runs) and a swing-foot clearance term (mjlab's needs a terrain
 height sensor this scene does not have; a dragging foot is already penalized as slip).
 
 ## Comparing the tasks
 
-Their returns are not comparable: the reward sums differ. Compare the task metrics all four
+Their returns are not comparable: the reward sums differ. Compare the task metrics all five
 log (`Episode_Metrics/*`) and the final evaluation.
 
 | Metric | Meaning |

@@ -7,7 +7,7 @@ The velocity command (always zero while sitting) now carries a forward speed. Th
 rewarded for pushing the bike along at that speed, on the line it started on. The saddle's
 height and fore-aft position differ a little in every episode.
 
-Four tasks share everything except their rewards, to compare a minimal reward with others:
+Five tasks share the scene, command and evaluation, to compare a minimal reward with others:
 
   * LAAI-K1-Push-Puky-Simple: only the task (speed, straight line, stay seated, do not fall,
     smooth actions).
@@ -17,6 +17,8 @@ Four tasks share everything except their rewards, to compare a minimal reward wi
     and held the other up).
   * LAAI-K1-Push-Puky-Simple-Weight-On-Saddle: built on Simple: the same rewards, but the
     saddle reward pays in full only from 75% of the body weight on the saddle (Simple: 50%).
+  * LAAI-K1-Push-Puky-Simple-Mirror: built on Simple: the same rewards, but PPO also trains on
+    the left-right mirror image of every sample (experiments/push/symmetry.py).
 
 Their returns are not comparable (different reward sums); compare the logged metrics and the
 final evaluation (experiments/push/evaluate.py), which are identical for all of them.
@@ -42,7 +44,7 @@ from mjlab.tasks.registry import register_mjlab_task
 from mjlab.tasks.velocity import mdp as velocity_mdp
 from mjlab.tasks.velocity.mdp import UniformVelocityCommandCfg
 
-from experiments.push.runner import PushRunner
+from experiments.push.runner import PushMirrorRunner, PushRunner
 from experiments.sit import task as sit
 from experiments.sit_free import task as free
 from experiments.sit_free.runner import PolicyInitRunnerCfg
@@ -53,6 +55,7 @@ SIMPLE_TASK_ID = "LAAI-K1-Push-Puky-Simple"
 SHAPED_TASK_ID = "LAAI-K1-Push-Puky-Shaped"
 SIMPLE_SYMMETRIC_TASK_ID = "LAAI-K1-Push-Puky-Simple-Symmetric"
 SIMPLE_WEIGHT_ON_SADDLE_TASK_ID = "LAAI-K1-Push-Puky-Simple-Weight-On-Saddle"
+SIMPLE_MIRROR_TASK_ID = "LAAI-K1-Push-Puky-Simple-Mirror"  # simple rewards, mirrored training
 COMMAND = "twist"  # the walk task's command name, so mjlab's velocity terms work unchanged
 
 # --- Saddle randomization (per episode) --------------------------------------------------------
@@ -438,3 +441,12 @@ for _rewards, _task_id in TASK_IDS.items():
         rl_cfg=push_runner_cfg(),
         runner_cls=PushRunner,
     )
+
+# The simple task, trained with left-right mirrored copies of every sample (PushMirrorRunner).
+register_mjlab_task(
+    task_id=SIMPLE_MIRROR_TASK_ID,
+    env_cfg=push_env_cfg("simple"),
+    play_env_cfg=push_env_cfg("simple", play=True),
+    rl_cfg=push_runner_cfg(),
+    runner_cls=PushMirrorRunner,
+)

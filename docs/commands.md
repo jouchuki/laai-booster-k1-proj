@@ -680,8 +680,9 @@ for zero actions. The run has learned to balance where `beats_zero_action_at_mps
 `LAAI-K1-Push-Puky-Simple`, `LAAI-K1-Push-Puky-Shaped`, `LAAI-K1-Push-Puky-Simple-Symmetric` and
 `LAAI-K1-Push-Puky-Simple-Weight-On-Saddle` push the free bike along a straight line at a
 commanded speed, with a minimal reward, a shaped one, the minimal one plus a left-right foot
-balance term, and the minimal one with 75% instead of 50% of the body weight on the saddle;
-setup and metrics:
+balance term, and the minimal one with 75% instead of 50% of the body weight on the saddle.
+`LAAI-K1-Push-Puky-Simple-Mirror` uses the minimal reward and trains PPO on left-right mirrored
+copies of every sample. Setup and metrics:
 [experiments/push/README.md](../experiments/push/README.md). Output goes to `logs/laai_push/`.
 
 ### Linux GPU cluster: smoke job, then both runs on Hex
@@ -713,14 +714,21 @@ The saddle-weight run, also compared with the simple run:
 sbatch --job-name=push-simple-saddle cluster/train.slurm LAAI-K1-Push-Puky-Simple-Weight-On-Saddle --agent.run-name simple-weight-on-saddle-run1
 ```
 
+The mirrored-training run, also compared with the simple run:
+
+```bash
+sbatch --job-name=push-simple-mirror cluster/train.slurm LAAI-K1-Push-Puky-Simple-Mirror --agent.run-name simple-mirror-run1
+```
+
 ### Linux and macOS: CPU smoke run
 
 ```bash
 uv run --group train python scripts/train.py LAAI-K1-Push-Puky-Shaped --gpu-ids None --env.scene.num-envs 8 --agent.max-iterations 2 --agent.logger tensorboard
 ```
 
-Use `LAAI-K1-Push-Puky-Simple-Symmetric` or `LAAI-K1-Push-Puky-Simple-Weight-On-Saddle` in
-place of `LAAI-K1-Push-Puky-Shaped` to smoke-test those tasks.
+Use `LAAI-K1-Push-Puky-Simple-Symmetric`, `LAAI-K1-Push-Puky-Simple-Weight-On-Saddle` or
+`LAAI-K1-Push-Puky-Simple-Mirror` in place of `LAAI-K1-Push-Puky-Shaped` to smoke-test those
+tasks.
 
 ## Compare the trained free-bike policies locally
 

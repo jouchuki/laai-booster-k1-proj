@@ -119,5 +119,6 @@ two feet or for moderate torques, and holding one leg up costs nothing.
 
 Next: `LAAI-K1-Push-Puky-Simple-Symmetric`, the simple task plus one term (`foot_balance`) that
 pays for both feet spending similar time on the floor. It tests whether one term fixes the
-one-legged gait. It does not address the torque load: if that stays at the limit, the next
-single addition to test is the shaped task's `torque_near_limit`.
+one-legged gait. A second test, `LAAI-K1-Push-Puky-Simple-Mirror`, keeps the simple rewards and trains PPO on
+left-right mirrored copies of every sample instead. Neither addresses the torque load: if that
+stays at the limit, the next single addition to test is the shaped task's `torque_near_limit`.

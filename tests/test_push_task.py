@@ -13,7 +13,8 @@ from mjlab.scene import Scene
 from mjlab.tasks.registry import load_rl_cfg, load_runner_cls
 
 from experiments.push import task as push
-from experiments.push.runner import PushRunner
+from experiments.push import symmetry
+from experiments.push.runner import MIRROR_CFG, PushMirrorRunner, PushRunner
 
 
 def test_bike_is_free_with_steering_and_nothing_holds_it():
@@ -157,6 +158,75 @@ def test_foot_balance_pays_for_equal_floor_time_only(env):
     assert (alternating > 0.8).all()
     both_down = run([(1, 1)], 2.0)
     assert torch.allclose(both_down, torch.ones(2))
+    env.reset()
+
+
+def test_mirror_task_is_simple_trained_with_mirrored_samples():
+    assert load_runner_cls(push.SIMPLE_MIRROR_TASK_ID) is PushMirrorRunner
+    assert issubclass(PushMirrorRunner, PushRunner)
+    assert load_rl_cfg(push.SIMPLE_MIRROR_TASK_ID).experiment_name == "laai_push"
+    simple = push.push_env_cfg()
+    for name, term in simple.rewards.items():
+        assert term.weight == push.push_env_cfg("simple").rewards[name].weight
+    assert MIRROR_CFG["use_data_augmentation"] and not MIRROR_CFG["use_mirror_loss"]
+    from rsl_rl.utils.utils import resolve_callable
+
+    assert resolve_callable(MIRROR_CFG["data_augmentation_func"]) is symmetry.mirror
+
+
+def test_mirror_swaps_sides_and_flips_lateral_quantities(env):
+    from tensordict import TensorDict
+
+    joints = list(env.action_manager.get_term("joint_pos").target_names)
+    perm, sign = symmetry.joint_mirror(joints)
+    i, j = joints.index("left_hip_roll_joint"), joints.index("right_hip_roll_joint")
+    assert perm[i] == j and perm[j] == i and sign[i] == sign[j] == -1.0
+    k = joints.index("left_knee_pitch_joint")
+    assert perm[k] == joints.index("right_knee_pitch_joint") and sign[k] == 1.0
+    # The legs' seated pose is its own mirror image (the arms' is not: welded to the grips).
+    robot = env.scene["robot"]
+    default = robot.data.default_joint_pos[0, robot.find_joints(joints, preserve_order=True)[0]]
+    mirrored = default[perm] * torch.tensor(sign)
+    legs = [n for n, name in enumerate(joints) if any(p in name for p in ("hip", "knee", "ankle"))]
+    assert torch.allclose(mirrored[legs], default[legs], atol=1e-4)
+
+    # The IMU frame is the trunk's, x along the bike, z up: y is the side-to-side axis.
+    model = env.sim.mj_model
+    assert model.site("robot/imu").bodyid[0] == model.body("robot/trunk").id
+    assert model.site("robot/imu").quat.tolist() == [1.0, 0.0, 0.0, 0.0]
+    env.reset()
+    env.step(torch.zeros(2, 20))
+    from mjlab.utils.lab_api.math import matrix_from_quat
+
+    trunk = matrix_from_quat(robot.data.root_link_quat_w)
+    bike = matrix_from_quat(env.scene["bike"].data.root_link_quat_w)
+    assert ((trunk[..., 0] * bike[..., 0]).sum(-1) > 0.95).all(), "trunk x along the bike"
+    assert (trunk[..., 2, 2] > 0.95).all(), "trunk z up"
+
+    obs = TensorDict(env.observation_manager.compute(), batch_size=[2])
+    actions = torch.randn(2, 20)
+    both, both_actions = symmetry.mirror(env, obs=obs, actions=actions)
+    assert both.batch_size[0] == 4 and both_actions.shape == (4, 20)
+    assert torch.equal(both["actor"][:2], obs["actor"]) and torch.equal(both_actions[:2], actions)
+    twice, twice_actions = symmetry.mirror(env, obs=both[2:], actions=both_actions[2:])
+    assert torch.allclose(twice["actor"][2:], obs["actor"]), "mirroring twice is the identity"
+    assert torch.allclose(twice["critic"][2:], obs["critic"])
+    assert torch.allclose(twice_actions[2:], actions)
+    # The newest command frame (actor 87-89): forward speed kept, sideways and turn flipped.
+    command = torch.tensor([[0.3, 0.1, 0.2]]).repeat(2, 1)
+    obs["actor"][:, 87:90] = command
+    mirrored = symmetry.mirror(env, obs=obs)[0]["actor"][2:, 87:90]
+    assert torch.allclose(mirrored, command * torch.tensor([1.0, -1.0, -1.0]))
+    # An observation term without a mirror is an error, not silently left unmirrored.
+    terms = dict(symmetry._TERMS)
+    del symmetry._TERMS["saddle_load"]
+    env._laai_mirror_maps = None
+    try:
+        with pytest.raises(KeyError, match="saddle_load"):
+            symmetry.mirror_maps(env)
+    finally:
+        symmetry._TERMS.update(terms)
+        env._laai_mirror_maps = None
     env.reset()
 
 
