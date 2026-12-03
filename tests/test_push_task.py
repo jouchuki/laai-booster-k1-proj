@@ -107,6 +107,29 @@ def test_wheel_friction_is_one_value_per_episode_for_both_wheels():
         env.close()
 
 
+def test_arm_stiffness_reaches_down_to_soft_arms_and_legs_keep_their_range():
+    cfg = push.push_env_cfg(shaped=True)
+    cfg.scene.num_envs = 128
+    cfg.seed = 4
+    cfg.events.pop("push_robot")
+    env = ManagerBasedRlEnv(cfg, device="cpu")
+    try:
+        model = env.sim.mj_model
+        names = [model.actuator(i).name for i in range(model.nu)]
+        arms = [i for i, n in enumerate(names) if "shoulder" in n or "elbow" in n]
+        legs = [i for i, n in enumerate(names) if "knee" in n or "hip" in n or "ankle" in n]
+        assert len(arms) == 8 and len(legs) == 12
+        default = env.sim.get_default_field("actuator_gainprm")[:, 0]
+        scale = env.sim.model.actuator_gainprm[:, :, 0] / default
+        low, high = push.ARM_KP_RANGE
+        arm, leg = scale[:, arms], scale[:, legs]
+        assert arm.min() >= low - 1e-4 and arm.max() <= high + 1e-4
+        assert arm.min() < 0.6, "some worlds train with arms near half stiffness"
+        assert leg.min() >= 0.85 - 1e-4 and leg.max() <= 1.15 + 1e-4, "sit's range"
+    finally:
+        env.close()
+
+
 def test_command_is_forward_speed_only():
     command = push.push_env_cfg().commands[push.COMMAND]
     assert command.ranges.lin_vel_x == push.SPEED_STAGES[0]["lin_vel_x"]
