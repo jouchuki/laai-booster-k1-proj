@@ -853,6 +853,123 @@ at rest: it sits. Push the stick forward a little past half (0.15 m/s) with the 
 let the bike roll with a person walking beside it. Let go of the stick to sit still; Ctrl+C stops
 into damping (limp) mode. Never add `--exit-mode walking`.
 
+## Robot test: Puky push without step symmetry
+
+The Booster task `laai_push_no_step_symmetry` runs the seed-42 actor from the straight-line
+Form reward sweep. The checkpoint was `model_2999.pt` from Hex job 58458,
+`logs/laai_push/2026-11-29_03-14-42_sweep-terms-20261128T104509Z-no-step_symmetry-s42/`.
+The verified TorchScript export is in `experiments/push/runs/no-step_symmetry-s42/policy.pt`.
+The controller uses the Puky seated pose, the seated policy's one-second handover, ankle
+damping of 1.5, and the same tilt, joint speed, torque, tracking and shaking stops.
+
+**Linux and macOS**, from the repository root, rehearse a supported start and a straight
+push with the Booster controller and the actual bike model. Each command reports any stop.
+
+```bash
+uv run --group sim python experiments/sit/check_hold.py --task laai_push_no_step_symmetry --bike-held --seconds 10
+uv run --group sim python experiments/sit/check_hold.py --task laai_push_no_step_symmetry --forward-speed 0.2 --seconds 12
+```
+
+In the Linux rehearsal the bike advanced 3.36 m in 12 s at a 0.2 m/s command. Starting
+from the placement measured in the November 19 seated test, it advanced 3.25 m over the
+same interval. At 0.3 and 0.4 m/s the left knee exceeded the seated controller's 4 rad/s
+stop. The robot task therefore accepts forward commands from zero to 0.2 m/s. Sideways, reverse and yaw
+commands are zero. This controller has been rehearsed in simulation. On December 3 the same seed was tested
+with `laai_push_ankle_kd15`. It pushed a few steps and fell over. See the
+[robot test notes](../experiments/push/robot_tests/2026-12-03/notes.md).
+
+**Linux and macOS host**, from the repository root, install the task and its bundled actor
+into the Booster checkout and copy them to the robot. Replace `ROBOT_IP` with its address.
+
+```bash
+bash robot/setup_robot.sh ROBOT_IP push
+```
+
+**Robot (Linux)**, after connecting over SSH, place the K1 on the Puky in damping mode.
+For the first placement check, rest the hands on the grips with the clips open. Have one
+person hold the bike upright and another ready to support the robot, as in the
+[seated test procedure](../experiments/sit/README.md#robot-test-procedure). With the wheels stationary,
+run the sensor-only dry run and review the report and any watchdog stops under `logs/`.
+The launcher returns a failure status when the report contains a failed check.
+Booster's generic `--source mujoco` exercises the dry run on a standing K1. Use the bike
+rehearsal above to check seated motion.
+
+```bash
+cd ~/booster_deploy
+bash scripts/run_push_no_step_symmetry.sh dry-run
+```
+
+**Robot (Linux)**, from `~/booster_deploy`, start a supervised test after reviewing the
+dry run. Keep the stick centered during startup. X (keyboard `x`) slides into the seated
+pose. A (keyboard `r`) starts the policy. Start at zero, then use the left stick forward
+or `w` to increase speed and `s` to reduce it. Space zeros the keyboard command.
+Ctrl+C and safety stops enter damping mode. Support the K1 as it goes limp.
+
+```bash
+bash scripts/run_push_no_step_symmetry.sh run
+```
+
+## Preview and train joystick paths
+
+The [joystick task](../experiments/joystick/README.md) uses the same sampler for
+MuJoCo commands and its standalone HTML preview.
+
+**Linux and macOS**, from the repository root. Open the generated HTML in a browser.
+Pass `--seed 12` to sample a different set.
+
+```bash
+uv run --group train python -m experiments.joystick.preview /tmp/puky-joystick-preview.html
+```
+
+**Linux and macOS**, from the repository root, for one headless CPU PPO iteration.
+
+```bash
+uv run --group train python scripts/train.py LAAI-K1-Joystick-Puky \
+  --gpu-ids None --env.scene.num-envs 4 --agent.max-iterations 1 \
+  --agent.logger tensorboard
+```
+
+**Linux GPU cluster (Hex login node)**, from the prepared repository root.
+The run uses the joystick task's five rewards and saves checkpoints under
+`logs/laai_joystick/`.
+
+```bash
+mkdir -p logs
+sbatch --job-name=joystick-puky --time=03:00:00 cluster/train.slurm LAAI-K1-Joystick-Puky \
+  --agent.max-iterations 3000 --agent.seed 42 --agent.logger tensorboard \
+  --agent.run-name joystick-puky-v1
+```
+
+### Joystick Shaped training and evaluation
+
+**Linux GPU cluster (Hex login node)**, from the prepared repository root. Request
+one generic GPU in the student partition. The node exclusions below skip the
+GTX 1070 nodes in Hex's current configuration. The 5,000-iteration run writes
+`evaluation.json` alongside its final checkpoint and logs the metrics in W&B.
+
+```bash
+mkdir -p logs
+sbatch --partition=batch-gpu --gres=gpu:1 --exclude=node03,node04 \
+  --cpus-per-task=4 --mem=16G --time=03:00:00 --job-name=vlad-joystick-shaped-5k-v1 \
+  cluster/train.slurm LAAI-K1-Joystick-Puky-Shaped --env.scene.num-envs 1024 \
+  --agent.max-iterations 5000 --agent.seed 42 --agent.logger wandb \
+  --agent.run-name vlad-joystick-shaped-5k-v1
+```
+
+**Linux and macOS**, from the repository root, evaluate a downloaded joystick checkpoint
+against the same held-out tracks. Replace `CHECKPOINT.pt` with its path.
+
+```bash
+uv run --group train python -m experiments.joystick.evaluate --checkpoint CHECKPOINT.pt
+```
+
+**Linux host**, from the repository root, open the live 4×4 MuJoCo demo.
+Pass `--task LAAI-K1-Joystick-Puky-Shaped` for the Shaped task.
+
+```bash
+uv run --group train python scripts/play_joystick_grid.py --checkpoint CHECKPOINT.pt
+```
+
 ## Compare the trained free-bike policies locally
 
 The completed comparison is archived in `experiments/sit_free/runs/`: both runs include

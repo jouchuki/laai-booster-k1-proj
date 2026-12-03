@@ -25,6 +25,12 @@ tasks train on exactly the same scene and command, and differ only in their rewa
 
 ## Robot task
 
+`laai_push_no_step_symmetry` uses the Form sweep's seed-42 actor with a 0.2 m/s forward cap
+and the seated controller's 4 rad/s joint-speed stop. The installer bundles its
+[exported actor](runs/no-step_symmetry-s42/policy.pt) and launcher. See the
+[rehearsal and deployment commands](../../docs/commands.md#robot-test-puky-push-without-step-symmetry)
+and [rollout video](runs/no-step_symmetry-s42/demo.mp4).
+
 `laai_push` runs an exported push policy on the robot. It is `laai_sit`
 (experiments/sit/deploy/laai_sit.py): the seated pose and gains, X and A, its safety stops and
 damping after any stop. It adds one thing, the speed command:
