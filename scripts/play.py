@@ -14,8 +14,8 @@ Linux and macOS (headless help; ordinary Python on both platforms):
 For tasks with a velocity command, Up/Down arrows in the native viewer set the forward speed
 command (printed in the terminal); the browser viewer (--viewer viser) has sliders instead.
 Pass --forward-speed MPS to hold a fixed command for the entire playback. In a task with the
-lift button (experiments/push/david.py), L in the native viewer presses it: both feet come off
-the floor for 2 s, if the speed command is at least 0.5 m/s.
+lift button (experiments/push/david.py), L in the native viewer holds it down and the next L
+lets it go: both feet stay off the floor in between, if the speed command is at least 0.5 m/s.
 
 See docs/commands.md for CPU playback and the browser viewer alternative.
 """
@@ -107,15 +107,21 @@ def _speed_key(key: int) -> None:
 def _lift_key(key: int) -> None:
     from mjlab.viewer.native.keys import KEY_L
 
-    terms = [term for term in _velocity_terms if hasattr(term, "start_lift")]
+    terms = [term for term in _velocity_terms if hasattr(term, "hold_lift")]
     if key != KEY_L or not terms:
         return
+    # The viewer reports key presses only, not releases: one press holds the button down, the
+    # next lets it go.
+    _keyboard["lift"] = not _keyboard.get("lift", False)
     for term in terms:
-        term.start_lift()
-    lifting = any(bool((term.lift_left > 0.0).any()) for term in terms)
-    print(
-        f"[keyboard] lift: {'feet up' if lifting else 'ignored, speed command too low'}", flush=True
-    )
+        term.hold_lift(_keyboard["lift"])
+    if not _keyboard["lift"]:
+        state = "feet down"
+    elif any(bool((term.lift_left > 0.0).any()) for term in terms):
+        state = "feet up until L is pressed again"
+    else:
+        state, _keyboard["lift"] = "ignored, speed command too low", False
+    print(f"[keyboard] lift: {state}", flush=True)
 
 
 _native_init = NativeMujocoViewer.__init__

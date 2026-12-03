@@ -185,7 +185,7 @@ zero, so the actor keeps its 690 inputs. In training the flag comes on at random
 quarter of the time, for 0.5-2 s) while the commanded speed is at least 0.5 m/s; below that a
 press does nothing, because a bike that slow cannot be balanced with the feet up. A lift also
 ends when the command drops below 0.5 m/s. When watching (`scripts/play.py`, native viewer), L
-presses the button for 2 s. The 0.5 m/s, the fade speeds and the effort weights are starting
+holds the button until the next L. The 0.5 m/s, the fade speeds and the effort weights are starting
 values, not measured.
 
 Their final evaluation uses each task's own speeds (0, 0.4, 0.8, 1.2, 1.5 m/s; David-8-Terms-Lift-Button: 0,
@@ -193,6 +193,65 @@ Their final evaluation uses each task's own speeds (0, 0.4, 0.8, 1.2, 1.5 m/s; D
 `lift_feet_off_share` and `lift_lower_foot_height_cm` during the press, and
 `speed_error_after_lift_mps` from 1 s after it. The left-right mirror of `symmetry.py` does not
 know the flag, so these tasks do not combine with mirrored training yet.
+
+**First runs (2026-12-03, one seed, 4,000 iterations; `logs/laai_push/2026-12-03_*david*`):**
+
+- `david-8-terms-fast-run1`: rides at every evaluated speed up to 1.5 m/s (speed error 0.04-0.10
+  m/s, no falls), with both feet off the floor 57-69% of the time from 1.2 m/s. Feet 10-15 cm
+  outward of the hips while moving (seated: 3.4 cm); a motor reaches its limit at 1.5 m/s.
+- `david-8-terms-lift-button-run1`: learned to push up to 1.0 m/s by iteration 2000, then lost
+  it: at the end it sits still on every command of 0.8 m/s or more (it pushes at 0.4 m/s).
+  Likely cause, not verified: the lift reward pays for raised feet whether or not the bike
+  moves, and lifts only come at commands of 0.5 m/s or more.
+- `david-shaped-fast-lift-button-run1`: rides at every speed up to 1.5 m/s. **It ignores the
+  lift button in practice.** At 1.0 m/s it already has both feet off the floor about 76% of the
+  time between pushes, with the legs cycling. When the button is pressed it keeps the same leg
+  motion, only without touching the floor (feet 5-20 cm up instead of 3-12 cm), so the press is
+  hard to see; the evaluation's 91-95% feet-off share during a press is met that way. The lift
+  term asks only for the lower foot 5 cm up and no contact, not for still or tucked legs.
+
+**Second set** (2026-12-04; untested in training): faster, and a stricter lift ("Lift-Hold"),
+because the first Shaped run met the lift with its legs still swinging.
+
+| Task | Rewards | Top speed | Iterations | Button |
+|---|---|---|---|---|
+| `LAAI-K1-Push-Puky-David-8-Terms-Up-To-2-5mps` | The 8 terms | 2.5 m/s | 5,000 | no |
+| `LAAI-K1-Push-Puky-David-Shaped-Up-To-2-5mps-Lift-Hold` | The Shaped task's 15 | 2.5 m/s | 5,000 | yes |
+| `LAAI-K1-Push-Puky-David-Elena-18-Terms-Up-To-2-5mps-Lift-Hold` | The Form task's without `step_symmetry` (18: the base of Elena's weight sweep) | 2.5 m/s | 5,000 | yes |
+
+The speed range starts at 0.15-0.6 m/s and its top rises by 0.5 m/s every 1,000 iterations (1.0,
+1.5, 2.0, 2.5), with 1,000 iterations at the top speed. `track_bike_speed` and
+`both_feet_off` are as in the first set, except that with Lift-Hold the lift pays the product of
+three shares, so all three are needed:
+
+| Share | Full from |
+|---|---|
+| Feet up | The lower foot's sole 10 cm above the floor, and no foot touching it |
+| Legs still | Leg joint speed (root mean square of the 12) well below 1 rad/s: exp(-(speed / 1 rad/s)^2) |
+| Bike rolling | The bike at half the commanded speed or more (so sitting still with the feet up earns nothing) |
+
+With Lift-Hold the lift lasts as long as the button is held: training lifts last 0.5 to 5 s
+(about a quarter of the time). The bike slows while it coasts, so a lift held much longer than
+that is untrained. In the viewer, L holds the button and the next L lets it go (in every task
+with the button; the viewer reports presses only, not releases).
+
+Two more tasks change one thing each in the Shaped Lift-Hold task (same speeds, iterations and
+evaluation):
+
+| Task | Change |
+|---|---|
+| `LAAI-K1-Push-Puky-David-Shaped-Up-To-2-5mps-Lift-Tucked-Pose` | The lift pays for a set leg pose instead of for raised, still legs: knees up and feet tucked under the body (hips 0.6 rad more flexed than seated, knees 0.9 rad more bent, ankles -0.2 rad; by kinematics the soles are 12 cm up and within 6 deg of level). exp(-mean((joint error / 0.2 rad)^2)) over the 12 leg joints, times no foot on the floor, times the bike rolling as above |
+| `LAAI-K1-Push-Puky-David-Shaped-Up-To-2-5mps-Lift-Hold-Rolling-Start` | Half of the moving episodes start at the commanded speed (robot, bike and wheels), so the higher speeds and lifting at them get more practice. Watching and the evaluation always start from rest |
+
+Whether the K1 can push the bike to 2.5 m/s is not known: nothing above 1.5 m/s has been
+trained. Their evaluation runs 15 s episodes, measured after the first 5 s, with the button held
+from 8 s for 4 s, at 0, 0.5, 1.0, 1.5, 2.0 and 2.5 m/s, and presses at 1.0, 2.0 and 2.5 m/s.
+
+Every push evaluation now also reports `arm_torque_ratio_mean` and `arm_torque_ratio_max` (the
+8 shoulder and elbow motors' torque as a share of the limit; the arms got hot on the robot) and
+`leg_joint_speed_rad_s`; a press row adds `lift_leg_joint_speed_rad_s` and
+`lift_bike_speed_mps`. The David tasks log the first and third in training too
+(`Episode_Metrics/arm_torque_ratio`, `leg_joint_speed_rad_s`).
 
 Not used in any task: `alive`, `joint_acc_l2`, `joint_torques_l2`, `bike_tilt_rate` (they
 added little in the free-bike runs) and a swing-foot clearance term (mjlab's needs a terrain

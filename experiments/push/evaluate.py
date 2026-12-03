@@ -22,7 +22,7 @@ EVAL_SECONDS = 10.0
 WARMUP_S = 2.0
 
 
-def _make_env(device, num_envs, seed, env_cfg=None):
+def _make_env(device, num_envs, seed, env_cfg=None, seconds=EVAL_SECONDS):
     # Import here to avoid a cycle during task registration.
     from experiments.push.task import push_env_cfg
 
@@ -31,7 +31,7 @@ def _make_env(device, num_envs, seed, env_cfg=None):
     cfg = (env_cfg or push_env_cfg)()
     cfg.scene.num_envs = num_envs
     cfg.seed = seed
-    cfg.episode_length_s = EVAL_SECONDS
+    cfg.episode_length_s = seconds
     cfg.observations["actor"].enable_corruption = False
     cfg.events.pop("push_robot")
     cfg.events.pop("saddle_position")  # the nominal saddle, so every run is the same test
@@ -40,7 +40,7 @@ def _make_env(device, num_envs, seed, env_cfg=None):
 
 
 @torch.inference_mode()
-def _run(env, policy, device, num_envs, seed, speed, turn=0.0, lift=None):
+def _run(env, policy, device, num_envs, seed, speed, turn=0.0, lift=None, warmup_s=WARMUP_S):
     """One episode per world at one commanded speed and turn rate; `policy` None means zero
     actions. `lift` (start, seconds) presses the lift button once, in a task that has it."""
     from experiments.push import task as push
@@ -49,6 +49,7 @@ def _run(env, policy, device, num_envs, seed, speed, turn=0.0, lift=None):
     command = lift_term.cfg
     if hasattr(command, "lift_rate"):
         command.lift_rate = 0.0  # no random lifts: only the press below
+        command.rolling_start_share = 0.0  # every evaluation episode starts from rest
     if lift is not None:
         from experiments.push import david
 
@@ -56,7 +57,15 @@ def _run(env, policy, device, num_envs, seed, speed, turn=0.0, lift=None):
         after_step = lift_steps[1] + round(david.EVAL_AFTER_LIFT_S / env.step_dt)
         lift_totals = {
             name: torch.zeros(num_envs, device=device)
-            for name in ("steps", "feet_off", "clearance", "after_steps", "after_error")
+            for name in (
+                "steps",
+                "feet_off",
+                "clearance",
+                "leg_speed",
+                "bike_speed",
+                "after_steps",
+                "after_error",
+            )
         }
     command.rel_standing_envs = 0.0
     command.ranges.lin_vel_x = (speed, speed)
@@ -79,6 +88,8 @@ def _run(env, policy, device, num_envs, seed, speed, turn=0.0, lift=None):
             "foot_slip",
             "action_change",
             "torque_above_90",
+            "arm_torque",
+            "leg_joint_speed",
             "touchdowns",
             "left_foot_down",
             "right_foot_down",
@@ -97,7 +108,8 @@ def _run(env, policy, device, num_envs, seed, speed, turn=0.0, lift=None):
     drift = torch.zeros(num_envs, device=device)  # heading against the commanded one (deg)
     bike_falls = torch.zeros_like(complete)
     torque_max = torch.zeros(num_envs, device=device)
-    warmup_steps = round(WARMUP_S / env.step_dt)
+    arm_torque_max = torch.zeros(num_envs, device=device)
+    warmup_steps = round(warmup_s / env.step_dt)
     for step in range(env.max_episode_length):
         if lift is not None and step == lift_steps[0]:
             lift_term.start_lift(lift[1])
@@ -122,6 +134,8 @@ def _run(env, policy, device, num_envs, seed, speed, turn=0.0, lift=None):
             totals["foot_slip"] += on * push.foot_slip_speed(env)
             totals["action_change"] += on * push.sit.action_change(env)
             totals["torque_above_90"] += on * push.torque_above_90(env)
+            totals["arm_torque"] += on * push.arm_torque_ratio_mean(env)
+            totals["leg_joint_speed"] += on * push.leg_joint_speed(env)
             totals["touchdowns"] += on * (down & ~was_down).sum(-1)
             totals["left_foot_down"] += on * down[:, 0]
             totals["right_foot_down"] += on * down[:, 1]
@@ -137,12 +151,16 @@ def _run(env, policy, device, num_envs, seed, speed, turn=0.0, lift=None):
             # After the warm-up: settling into the saddle at the start briefly hits a limit.
             peak = torch.maximum(torque_max, push.torque_ratio_max(env))
             torque_max = torch.where(live, peak, torque_max)
+            arm_peak = torch.maximum(arm_torque_max, push.arm_torque_ratio(env).max(-1).values)
+            arm_torque_max = torch.where(live, arm_peak, arm_torque_max)
         if lift is not None:
             on = live.float()
             if lift_steps[0] <= step < lift_steps[1]:
                 lift_totals["steps"] += on
                 lift_totals["feet_off"] += on * push.both_feet_off(env)
                 lift_totals["clearance"] += on * david.foot_height(env).min(-1).values
+                lift_totals["leg_speed"] += on * push.leg_joint_speed(env)
+                lift_totals["bike_speed"] += on * push.bike_speed(env)
             elif step >= after_step:
                 lift_totals["after_steps"] += on
                 lift_totals["after_error"] += on * push.speed_error(env)
@@ -184,6 +202,8 @@ def _run(env, policy, device, num_envs, seed, speed, turn=0.0, lift=None):
             "lift_seconds": lift[1],
             "lift_feet_off_share": lift_mean("feet_off", "steps"),
             "lift_lower_foot_height_cm": None if height is None else 100.0 * height,
+            "lift_leg_joint_speed_rad_s": lift_mean("leg_speed", "steps"),
+            "lift_bike_speed_mps": lift_mean("bike_speed", "steps"),
             "speed_error_after_lift_mps": lift_mean("after_error", "after_steps"),
         }
     return {
@@ -209,6 +229,10 @@ def _run(env, policy, device, num_envs, seed, speed, turn=0.0, lift=None):
         "action_change": mean["action_change"],
         "torque_ratio_max": float(torque_max.max()),
         "torque_above_90_share": mean["torque_above_90"],
+        # The arms got hot on the robot: their mean and largest torque as a share of the limit.
+        "arm_torque_ratio_mean": mean["arm_torque"],
+        "arm_torque_ratio_max": float(arm_torque_max.max()),
+        "leg_joint_speed_rad_s": mean["leg_joint_speed"],
         "bike_collision_share": mean["bike_collision"],
         "trunk_bike_yaw_deg": mean["trunk_bike_yaw"],
         "knee_out_cm": mean["knee_out"],
@@ -229,6 +253,10 @@ def evaluate_policy(
     turns=(),
     lifts=(),
     env_cfg=None,
+    seconds=EVAL_SECONDS,
+    warmup_s=WARMUP_S,
+    lift_start_s=None,
+    lift_seconds=None,
     num_envs=32,
     seed=12345,
 ):
@@ -242,18 +270,25 @@ def evaluate_policy(
     if lifts:
         from experiments.push.david import EVAL_LIFT_SECONDS, EVAL_LIFT_START_S
 
-        cases += [(v, 0.0, (EVAL_LIFT_START_S, EVAL_LIFT_SECONDS)) for v in lifts]
+        start = EVAL_LIFT_START_S if lift_start_s is None else lift_start_s
+        held = EVAL_LIFT_SECONDS if lift_seconds is None else lift_seconds
+        cases += [(v, 0.0, (start, held)) for v in lifts]
     for v, w, _ in cases:
         if abs(w) > MAX_CURVATURE * abs(v) + 1e-9:
             raise ValueError(f"turn rate {w} rad/s at {v} m/s is tighter than the task's cap")
-    env = _make_env(device, num_envs, seed, env_cfg)
+    env = _make_env(device, num_envs, seed, env_cfg, seconds)
     try:
         return {
             "seed": seed,
             "episodes_per_speed": num_envs,
-            "episode_seconds": EVAL_SECONDS,
-            "policy": [_run(env, policy, device, num_envs, seed, *case) for case in cases],
-            "zero_action": [_run(env, None, device, num_envs, seed, *case) for case in cases],
+            "episode_seconds": seconds,
+            "warmup_seconds": warmup_s,
+            "policy": [
+                _run(env, policy, device, num_envs, seed, *case, warmup_s) for case in cases
+            ],
+            "zero_action": [
+                _run(env, None, device, num_envs, seed, *case, warmup_s) for case in cases
+            ],
         }
     finally:
         env.close()

@@ -613,6 +613,38 @@ def torque_above_90(env) -> torch.Tensor:
     return (torque_ratio_max(env) > 0.9).float()
 
 
+def _robot_ids(env, key: str, find) -> torch.Tensor:
+    ids = getattr(env, key, None)
+    if ids is None:
+        ids = torch.tensor(find(env.scene["robot"]), device=env.device)
+        setattr(env, key, ids)
+    return ids
+
+
+def arm_torque_ratio(env) -> torch.Tensor:
+    """Each arm motor's torque as a share of its limit [worlds, 8 shoulder and elbow motors]."""
+    ids = _robot_ids(
+        env,
+        "_laai_arm_actuator_ids",
+        lambda robot: [
+            i for i, n in enumerate(robot.actuator_names) if "shoulder" in n or "elbow" in n
+        ],
+    )
+    return torque_ratio(env)[:, ids]
+
+
+def arm_torque_ratio_mean(env) -> torch.Tensor:
+    return arm_torque_ratio(env).mean(-1)
+
+
+def leg_joint_speed(env) -> torch.Tensor:
+    """Root mean square speed of the 12 leg joints (rad/s): near 0 with the legs held still."""
+    ids = _robot_ids(
+        env, "_laai_leg_joint_ids", lambda robot: robot.find_joints(r".*(hip|knee|ankle).*")[0]
+    )
+    return env.scene["robot"].data.joint_vel[:, ids].square().mean(-1).sqrt()
+
+
 def simple_rewards(control_dt: float) -> dict[str, RewardTermCfg]:
     """Only the task: commanded speed, straight line, stay seated, do not fall, smooth."""
     return {

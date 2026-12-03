@@ -50,6 +50,106 @@ def test_shaped_lift_changes_only_the_speed_and_foot_terms():
         assert shaped[name].weight == lifted[name].weight
 
 
+def test_second_set_goes_faster_with_the_stricter_lift():
+    form = set(push.form_rewards(0.02)) - {"step_symmetry"}
+    expected = {
+        "fast_2_5": (set(david.eight_rewards(0.02)), 2.5, 5000, False),
+        "shaped_hold": (set(push.shaped_rewards(0.02)), 2.5, 5000, True),
+        "elena_hold": (form, 2.5, 5000, True),
+    }
+    for name, (terms, top_speed, iterations, button) in expected.items():
+        variant = david.VARIANTS[name]
+        cfg = load_env_cfg(variant.task_id)
+        assert set(cfg.rewards) == terms and len(form) == 18
+        play = load_env_cfg(variant.task_id, play=True).commands[push.COMMAND]
+        assert play.ranges.lin_vel_x == (0.15, top_speed)
+        assert load_rl_cfg(variant.task_id).max_iterations == iterations
+        assert isinstance(play, david.LiftCommandCfg) == button
+        params = cfg.rewards["track_bike_speed"].params
+        if button:
+            assert params["clearance"] == david.HOLD_CLEARANCE
+            assert params["hold"] == (david.HOLD_LEG_SPEED, david.HOLD_ROLLING_SHARE)
+        assert {"arm_torque_ratio", "leg_joint_speed_rad_s"} <= set(cfg.metrics)
+    # The first set keeps its lift, so its runs replay as trained.
+    first = load_env_cfg(david.SHAPED_LIFT_TASK_ID).rewards["track_bike_speed"].params
+    assert "hold" not in first and first["clearance"] == david.LIFT_CLEARANCE
+
+
+def test_lift_hold_needs_raised_feet_still_legs_and_a_rolling_bike(env):
+    env.reset()
+    _command(env, [1.0, 1.0])
+    env.step(torch.zeros(2, 20))
+    # Seated with the feet on the floor: nothing, however still the legs are.
+    assert torch.allclose(david.lift_hold(env, 0.1, 1.0, 0.5), torch.zeros(2))
+    assert push.arm_torque_ratio(env).shape == (2, 8)
+    assert (push.leg_joint_speed(env) >= 0).all()
+    env.reset()
+
+
+def test_pose_and_rolling_start_tasks_change_one_thing_each():
+    base = load_env_cfg(david.SHAPED_HOLD_TASK_ID)
+    pose = load_env_cfg(david.SHAPED_POSE_TASK_ID)
+    rolling = load_env_cfg(david.SHAPED_ROLLING_TASK_ID)
+    assert set(pose.rewards) == set(rolling.rewards) == set(base.rewards)
+    params = pose.rewards["track_bike_speed"].params
+    assert (
+        params["pose"] == (david.LIFT_POSE_STD, david.HOLD_ROLLING_SHARE) and "hold" not in params
+    )
+    assert rolling.rewards["track_bike_speed"].params == base.rewards["track_bike_speed"].params
+    shares = [c.commands[push.COMMAND].rolling_start_share for c in (base, pose, rolling)]
+    assert shares == [0.0, 0.0, david.ROLLING_START_SHARE]
+    play = load_env_cfg(david.SHAPED_ROLLING_TASK_ID, play=True).commands[push.COMMAND]
+    assert play.rolling_start_share == 0.0  # watching always starts from rest
+
+
+def test_rolling_start_moves_robot_bike_and_wheels_together():
+    cfg = david.david_env_cfg("shaped_hold_rolling")
+    cfg.scene.num_envs = 16
+    cfg.seed = 3
+    cfg.events.pop("push_robot")
+    cfg.curriculum = {}
+    command = cfg.commands[push.COMMAND]
+    command.ranges.lin_vel_x, command.lift_rate = (2.0, 2.0), 0.0
+    env = ManagerBasedRlEnv(cfg, device="cpu")
+    try:
+        env.reset()
+        env.sim.forward()
+        term = env.command_manager.get_term(push.COMMAND)
+        speed = push.bike_speed(env)
+        rolling = speed > 1.0
+        assert rolling.any() and (~rolling).any() and not rolling[term.is_standing_env].any()
+        assert torch.allclose(speed[rolling], torch.full_like(speed[rolling], 2.0), atol=1e-3)
+        robot_speed = env.scene["robot"].data.root_link_lin_vel_w[:, 0]
+        assert torch.allclose(robot_speed, speed, atol=1e-3)
+        wheels = env.scene["bike"].data.joint_vel[:, 1:]
+        assert torch.allclose(
+            wheels[rolling], torch.full_like(wheels[rolling], 2.0 / 0.11), atol=0.1
+        )
+    finally:
+        env.close()
+
+
+def test_lift_pose_is_met_at_the_tucked_pose_only():
+    cfg = david.david_env_cfg("shaped_pose", play=True)
+    cfg.scene.num_envs = 1
+    env = ManagerBasedRlEnv(cfg, device="cpu")
+    try:
+        env.reset()
+        env.command_manager.get_term(push.COMMAND).vel_command_b[:, 0] = 1.0
+        assert float(david.lift_pose(env, 0.2, 0.0)) == 0.0  # seated: the feet are down
+        robot = env.scene["robot"]
+        q = robot.data.default_joint_pos.clone()
+        for part, change in david.LIFT_POSE.items():
+            q[:, robot.find_joints(f".*{part}.*")[0]] += change
+        robot.write_joint_position_to_sim(q)
+        env.sim.forward()
+        ids, target = env._laai_lift_pose
+        assert torch.allclose(robot.data.joint_pos[:, ids], target, atol=1e-5)
+        assert (david.foot_height(env) > 0.10).all()  # the soles are clear of the floor
+    finally:
+        env.close()
+
+
 def test_the_other_push_tasks_are_unchanged():
     cfg = push.push_env_cfg()
     assert cfg.commands[push.COMMAND].ranges.lin_vel_x == push.SPEED_STAGES[0]["lin_vel_x"]
@@ -170,3 +270,5 @@ def test_evaluation_adds_a_row_with_a_button_press():
         assert lifted["lift_feet_off_share"] == 0.0
         assert abs(lifted["lift_lower_foot_height_cm"]) < 2.0
         assert lifted["speed_error_after_lift_mps"] > 0.5
+        assert lifted["lift_leg_joint_speed_rad_s"] < 0.1 and lifted["lift_bike_speed_mps"] < 0.05
+        assert 0.0 < still["arm_torque_ratio_mean"] <= still["arm_torque_ratio_max"] < 0.5
