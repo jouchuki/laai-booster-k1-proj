@@ -78,6 +78,12 @@ SADDLE_SHIFT_Z = 0.015  # m, higher or lower
 # coefficient of about 0.05 for robot plus bike. In rehearsal 0.5 Nm halves the distance pushed.
 WHEEL_FRICTION_NM = (0.0, 0.6)
 
+# --- Arm stiffness randomization (per world) ---------------------------------------------------
+# sit/task.py scales every motor's stiffness by 0.85-1.15. The robot task laai_push_soft_arms
+# runs the arms at half stiffness (the left arm overheated on 2026-12-03), so the arms' range
+# reaches down to that; their damping keeps sit's 0.6-1.6 (soft arms: x0.71).
+ARM_KP_RANGE = (0.5, 1.15)
+
 # --- The speed command -------------------------------------------------------------------------
 STANDING_SHARE = 0.2  # share of commands that are zero: sit still
 # Non-zero commands start at 0.15 m/s: below that, standing still already earns much of the
@@ -788,6 +794,19 @@ def push_env_cfg(
                 "asset_cfg": SceneEntityCfg("bike", geom_names=(r"saddle_surface_\d+",)),
             },
         )
+        # Arm stiffness down to half (laai_push_soft_arms). Runs after sit's "pd_gains", which
+        # it overrides for the arms (both scale the default gains).
+        if "pd_gains" in cfg.events:
+            arm_gains = cfg.events["pd_gains"].params
+            cfg.events["arm_pd_gains"] = EventTermCfg(
+                mode="startup",
+                func=dr.pd_gains,
+                params={
+                    **arm_gains,
+                    "kp_range": ARM_KP_RANGE,
+                    "asset_cfg": SceneEntityCfg("robot", actuator_names=sit.ARM_JOINTS),
+                },
+            )
         # One rolling resistance for both wheels, new in every episode.
         cfg.events["wheel_friction"] = EventTermCfg(
             mode="reset",
