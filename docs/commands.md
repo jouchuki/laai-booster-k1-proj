@@ -798,7 +798,7 @@ remote's stick (full stick 0.3 m/s; below 0.15 m/s it sits still). Everything el
 `laai_sit`: same placement, people, X and A, safety stops and damping. Setup and rehearsal
 results: [experiments/push/README.md](../experiments/push/README.md#robot-task). Replace
 `POLICY.pt` with the exported policy, for example
-`experiments/push/runs/no-step_symmetry-s42/policy.pt`.
+`experiments/push/runs/no-step-symmetry/s42/policy.pt`.
 
 ### Linux and macOS: export a push checkpoint
 
