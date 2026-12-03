@@ -19,7 +19,10 @@ tasks train on exactly the same scene and command, and differ only in their rewa
 | `runner.py` | Runs that test at the last checkpoint and logs it |
 | `export.py` | Export to booster_deploy's policy format (both tasks have the same interface) |
 
-No robot task (`deploy/`) exists yet: add it once a policy passes the evaluation.
+The [robot deployment and rehearsal](../../docs/commands.md#robot-test-puky-push-without-step-symmetry)
+use the Form sweep's `no-step_symmetry` policy. Its
+[exported actor](runs/no-step_symmetry-s42/policy.pt) and [rollout video](runs/no-step_symmetry-s42/demo.mp4)
+are from training seed 42.
 
 ## Shared by both tasks
 

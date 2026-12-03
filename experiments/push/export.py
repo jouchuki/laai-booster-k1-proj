@@ -10,4 +10,4 @@ from experiments.push.task import SIMPLE_TASK_ID
 from experiments.walk.export import main
 
 if __name__ == "__main__":
-    main(task_id=SIMPLE_TASK_ID)
+    main(task_id=SIMPLE_TASK_ID, forward_only=True)

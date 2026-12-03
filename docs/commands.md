@@ -707,6 +707,60 @@ sbatch --job-name=push-shaped cluster/train.slurm LAAI-K1-Push-Puky-Shaped --age
 uv run --group train python scripts/train.py LAAI-K1-Push-Puky-Shaped --gpu-ids None --env.scene.num-envs 8 --agent.max-iterations 2 --agent.logger tensorboard
 ```
 
+## Robot test: Puky push without step symmetry
+
+The Booster task `laai_push_no_step_symmetry` runs the seed-42 actor from the straight-line
+Form reward sweep. The checkpoint was `model_2999.pt` from Hex job 58458,
+`logs/laai_push/2026-11-29_03-14-42_sweep-terms-20261128T104509Z-no-step_symmetry-s42/`.
+The verified TorchScript export is in `experiments/push/runs/no-step_symmetry-s42/policy.pt`.
+The controller uses the Puky seated pose, the seated policy's one-second handover, ankle
+damping of 1.5, and the same tilt, joint speed, torque, tracking and shaking stops.
+
+**Linux and macOS**, from the repository root, rehearse a supported start and a straight
+push with the Booster controller and the actual bike model. Each command reports any stop.
+
+```bash
+uv run --group sim python experiments/sit/check_hold.py --task laai_push_no_step_symmetry --bike-held --seconds 10
+uv run --group sim python experiments/sit/check_hold.py --task laai_push_no_step_symmetry --forward-speed 0.2 --seconds 12
+```
+
+In the Linux rehearsal the bike advanced 3.36 m in 12 s at a 0.2 m/s command. Starting
+from the placement measured in the November 19 seated test, it advanced 3.25 m over the
+same interval. At 0.3 and 0.4 m/s the left knee exceeded the seated controller's 4 rad/s
+stop. The robot task therefore accepts forward commands from zero to 0.2 m/s. Sideways, reverse and yaw
+commands are zero. Hardware behavior still requires a K1 test.
+
+**Linux and macOS host**, from the repository root, install the task and its bundled actor
+into the Booster checkout and copy them to the robot. Replace `ROBOT_IP` with its address.
+
+```bash
+bash robot/setup_robot.sh ROBOT_IP push
+```
+
+**Robot (Linux)**, after connecting over SSH, place the K1 on the Puky in damping mode.
+For the first placement check, rest the hands on the grips with the clips open. Have one
+person hold the bike upright and another ready to support the robot, as in the
+[seated test procedure](../experiments/sit/README.md#robot-test-procedure). With the wheels stationary,
+run the sensor-only dry run and review the report and any watchdog stops under `logs/`.
+The launcher returns a failure status when the report contains a failed check.
+Booster's generic `--source mujoco` exercises the dry run on a standing K1. Use the bike
+rehearsal above to check seated motion.
+
+```bash
+cd ~/booster_deploy
+bash scripts/run_push_no_step_symmetry.sh dry-run
+```
+
+**Robot (Linux)**, from `~/booster_deploy`, start a supervised test after reviewing the
+dry run. Keep the stick centered during startup. X (keyboard `x`) slides into the seated
+pose. A (keyboard `r`) starts the policy. Start at zero, then use the left stick forward
+or `w` to increase speed and `s` to reduce it. Space zeros the keyboard command.
+Ctrl+C and safety stops enter damping mode. Support the K1 as it goes limp.
+
+```bash
+bash scripts/run_push_no_step_symmetry.sh run
+```
+
 ## Preview and train joystick paths
 
 The [joystick task](../experiments/joystick/README.md) uses the same sampler for
