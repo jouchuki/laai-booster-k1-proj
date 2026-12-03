@@ -122,6 +122,7 @@ class SeatedSafety:
     __init__, `_reset_safety` from reset() and `_check_safety` once per step."""
 
     task_name = ""
+    max_joint_vel = MAX_JOINT_VEL  # rad/s; a task whose joints move more sets its own
 
     def _init_safety(self, controller) -> None:
         self._dt = controller.cfg.policy_dt
@@ -249,9 +250,11 @@ class SeatedSafety:
             )
 
         speed = d.joint_vel.abs()
-        if float(speed.max()) > MAX_JOINT_VEL:
+        if float(speed.max()) > self.max_joint_vel:
             j = int(speed.argmax())
-            self._trip(f"joint speed {float(speed[j]):.1f} rad/s at {names[j]} > {MAX_JOINT_VEL}")
+            self._trip(
+                f"joint speed {float(speed[j]):.1f} rad/s at {names[j]} > {self.max_joint_vel}"
+            )
 
         limit = self.robot.effort_limit.to(self.device)
         over = (self.pd_torque(targets).abs() > TORQUE_FRACTION * limit).cpu()

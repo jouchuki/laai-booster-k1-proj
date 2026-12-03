@@ -21,8 +21,36 @@ tasks train on exactly the same scene and command, and differ only in their rewa
 | `runner.py` | Runs that test at the last checkpoint and logs it (with the turning cases for Steer) |
 | `sweep.py` | The reward sweep: reward sets, stages, pass/fail gates and ranking ([below](#reward-sweep)) |
 | `export.py` | Export to booster_deploy's policy format (all tasks have the same interface) |
+| `deploy/laai_push.py` | Robot tasks `laai_push` and `laai_push_ankle_kd15`: the sit robot task with a forward speed from the remote's stick ([Robot task](#robot-task)) |
 
-No robot task (`deploy/`) exists yet: add it once a policy passes the evaluation.
+## Robot task
+
+`laai_push` runs an exported push policy on the robot. It is `laai_sit`
+(experiments/sit/deploy/laai_sit.py): the seated pose and gains, X and A, its safety stops and
+damping after any stop. It adds one thing, the speed command:
+
+- Full stick forward asks for 0.3 m/s. Below 0.15 m/s, the slowest speed trained, the policy is
+  told 0 (sit still). Backward, sideways and turning are always 0.
+- The joint-speed stop is 8 rad/s instead of laai_sit's 4: pushing swings the knees at
+  3.2-5.5 rad/s.
+
+`robot/install.sh push POLICY.pt` installs it together with `laai_sit.py`, whose classes it
+reuses; `robot/setup_robot.sh ROBOT_IP push POLICY.pt` also copies it to the robot.
+
+Rehearsed in simulation (`experiments/sit/check_hold.py --task laai_push_ankle_kd15`,
+no-step_symmetry seeds 42 and 43, 10-20 s, bike released, 2026-12-03):
+
+| Case | Result |
+|---|---|
+| Speed 0 | Sits still: bike 0.02 m in 10 s, joints under 0.4 rad/s |
+| 0.15, 0.2, 0.3 m/s | Pushes, no stop: bike 0.23, 0.27-0.30 and 0.39-0.40 m/s. Trunk within 4.5 deg, torque at most 65% |
+| 0.2 m/s, bike held | No stop; the bike stays put |
+| 0.2 m/s, joints 0.15 rad off before X | No stop |
+| 0.2 m/s, 40 N sideways push on the trunk | Tilt stop (15 deg) as the rolling bike tips: damping, as intended |
+
+The bike runs 35-50% faster than commanded here, while the training evaluation tracks within
+0.02 m/s; the difference between the two simulations is not yet understood. Start the robot at
+the low end of the stick.
 
 ## Shared by all tasks
 

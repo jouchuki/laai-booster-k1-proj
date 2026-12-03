@@ -14,14 +14,18 @@ policy at 50 Hz, effort limits), in the same order as on the robot:
 
 --task laai_sit runs a trained policy (--policy, default: policy.pt of the newest sit run)
 instead of holding the pose. It prints the weight split (saddle, feet, hands), the tilt, the
-largest torque against its limit, the policy's actions and any safety stop. --push N pushes the
-trunk sideways with N newtons for 0.3 s halfway through.
+largest torque against its limit, the fastest joint, the policy's actions and any safety stop.
+--push N pushes the trunk sideways with N newtons for 0.3 s halfway through.
+
+--task laai_push (experiments/push/deploy/laai_push.py) runs a push policy (--policy, required)
+with --speed m/s on the stick from 1 s after A, and also prints the bike's speed and distance.
 
 Linux and macOS, from the repository root (headless report):
     uv run --group sim python experiments/sit/check_hold.py
     uv run --group sim python experiments/sit/check_hold.py --offset 0.15 --push 60
     uv run --group sim python experiments/sit/check_hold.py --task laai_sit --bike-held
     uv run --group sim python experiments/sit/check_hold.py --task laai_sit --policy experiments/sit/runs/run1/policy.pt
+    uv run --group sim python experiments/sit/check_hold.py --task laai_push_ankle_kd15 --policy POLICY.pt --speed 0.2 --seconds 10
 
 macOS host, with the viewer:
     uv run --group sim mjpython experiments/sit/check_hold.py --viewer
@@ -42,9 +46,13 @@ import numpy as np
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 TASK_FILE = REPO_ROOT / "experiments" / "sit" / "deploy" / "laai_sit.py"
+PUSH_TASK_FILE = REPO_ROOT / "experiments" / "push" / "deploy" / "laai_push.py"
 PREPARE_STEPS = 500  # booster_deploy's standing preparation: 500 commands, 2 ms apart (1 s)
-# Policy tasks and their ankle damping, as registered in laai_sit.py (None: k1_walk's 1.0).
-POLICY_TASKS = {"laai_sit": None, "laai_sit_ankle_kd15": 1.5}
+# Policy tasks and their ankle damping, as registered in laai_sit.py and laai_push.py (None:
+# k1_walk's 1.0).
+SIT_TASKS = {"laai_sit": None, "laai_sit_ankle_kd15": 1.5}
+PUSH_TASKS = {"laai_push": None, "laai_push_ankle_kd15": 1.5}
+POLICY_TASKS = {**SIT_TASKS, **PUSH_TASKS}
 
 
 def booster_deploy_dir() -> Path | None:
@@ -54,17 +62,20 @@ def booster_deploy_dir() -> Path | None:
     return None
 
 
-def load_task_module():
-    """Import the repository's laai_sit.py as booster_deploy's task module, without installing it."""
+def load_task_module(task_file: Path = TASK_FILE):
+    """Import a repository task file (laai_sit.py, or laai_push.py) as booster_deploy's task
+    module, without installing it."""
     root = booster_deploy_dir()
     if root is None:
         raise ModuleNotFoundError("booster_deploy not found; run: bash scripts/setup_booster.sh")
     if str(root) not in sys.path:
         sys.path.insert(0, str(root))
-    name = "tasks.locomotion.robots.k1.laai_sit"
+    if task_file != TASK_FILE:
+        load_task_module()  # laai_push.py imports laai_sit.py from the same package
+    name = f"tasks.locomotion.robots.k1.{task_file.stem}"
     if name in sys.modules:
         return sys.modules[name]
-    spec = importlib.util.spec_from_file_location(name, TASK_FILE)
+    spec = importlib.util.spec_from_file_location(name, task_file)
     module = importlib.util.module_from_spec(spec)
     sys.modules[name] = module
     spec.loader.exec_module(module)
@@ -85,7 +96,14 @@ def task_cfg(task, task_name: str, bike: str, policy: Path | str | None = None):
     """The registered task's config for `bike`; for laai_sit, with `policy` as its model."""
     if task_name == "laai_sit_hold":
         return task.LaaiSitHoldTaskCfg(bike=bike)
-    if task_name in POLICY_TASKS:
+    if task_name in PUSH_TASKS:
+        if policy is None:
+            raise FileNotFoundError("No push policy: give --policy (an exported push policy.pt)")
+        push = load_task_module(PUSH_TASK_FILE)
+        return push.LaaiPushTaskCfg(
+            bike=bike, policy_file=str(Path(policy).resolve()), ankle_kd=PUSH_TASKS[task_name]
+        )
+    if task_name in SIT_TASKS:
         policy = policy or newest_policy()
         if policy is None:
             raise FileNotFoundError(
@@ -195,11 +213,16 @@ def rehearse(
     policy: Path | str | None = None,
     bike_held: bool = False,
     start_offsets: dict[str, float] | None = None,
+    speed: float = 0.0,
 ) -> dict:
-    """Run the robot sequence (placed by hand, X, A, task) and return what happened."""
+    """Run the robot sequence (placed by hand, X, A, task) and return what happened. `speed`
+    (m/s, laai_push only) is the stick's command from 1 s after A, as an operator would give
+    it once the policy runs."""
     task = load_task_module()
     ctl = make_controller(task, bike, task_name, policy)
-    args = (ctl, bike, seconds, offset, push, seed, bike_held, start_offsets)
+    if speed and ctl.vel_command is None:
+        raise ValueError(f"{task_name} takes no speed command (laai_push does)")
+    args = (ctl, bike, seconds, offset, push, seed, bike_held, start_offsets, speed)
     if not viewer:
         return _rehearse(*args, None)
     import mujoco.viewer
@@ -222,7 +245,9 @@ def placement_from_log(path: Path | str, seconds: float = 1.0) -> dict[str, floa
     return {n: float(a - s) for n, a, s in zip(names, q, seated, strict=True)}
 
 
-def _rehearse(ctl, bike, seconds, offset, push, seed, bike_held, start_offsets, viewer) -> dict:
+def _rehearse(
+    ctl, bike, seconds, offset, push, seed, bike_held, start_offsets, speed, viewer
+) -> dict:
     m, d = ctl.model, ctl.data
     seated = np.array(ctl.cfg.robot.default_joint_pos)
 
@@ -250,12 +275,24 @@ def _rehearse(ctl, bike, seconds, offset, push, seed, bike_held, start_offsets, 
     ctl.update_state()
     ctl.start()
     weight = m.body_subtreemass[m.body("trunk").id] * 9.81
-    loads, tilts, actions = [], [], []
+    loads, tilts, actions, bike_speeds, commands, joint_speeds = [], [], [], [], [], []
+    frame = m.body("bike/frame").id
+    start_xy = d.xpos[frame, :2].copy()
+    velocity = np.zeros(6)
     steps = int(seconds / ctl.cfg.policy_dt)
     for k in range(steps):
         ctl.push[:] = [0, push, 0] if push and steps // 2 <= k < steps // 2 + 15 else 0
         ctl.update_state()
+        if ctl.vel_command is not None:
+            # The stick, as booster_deploy reads it on the robot (the task clamps it further).
+            stick = speed if k * ctl.cfg.policy_dt >= 1.0 else 0.0
+            ctl.vel_command.lin_vel_x = ctl.vel_command.clamp_vx(stick)
         targets = ctl.policy_step()
+        if ctl.vel_command is not None:
+            commands.append(ctl.vel_command.lin_vel_x)  # as the policy saw it
+        joint_speeds.append(np.abs(d.qvel[ctl.dadr]))
+        mujoco.mj_objectVelocity(m, d, mujoco.mjtObj.mjOBJ_BODY, frame, velocity, 0)
+        bike_speeds.append(float(np.linalg.norm(velocity[3:5])))
         ctl.ctrl_step(targets)
         tilts.append(ctl.policy.tilt_change_deg())
         actions.append(ctl.policy.last_action.detach().cpu().numpy().copy())
@@ -275,7 +312,15 @@ def _rehearse(ctl, bike, seconds, offset, push, seed, bike_held, start_offsets, 
     split["hands"] = 1.0 - split["saddle"] - split["feet"]
     acts = np.array(actions)
     jumps = np.linalg.norm(np.diff(acts, axis=0), axis=1) if len(acts) > 1 else np.zeros(1)
+    settled = bike_speeds[int(3.0 / ctl.cfg.policy_dt) :]  # 2 s after the command starts
+    speeds = np.array(joint_speeds)
+    fastest = int(speeds.max(0).argmax()) if len(speeds) else 0
     return {
+        "max_joint_speed": float(speeds.max()) if len(speeds) else float("nan"),
+        "fastest_joint": ctl.cfg.robot.joint_names[fastest],
+        "command_mps": float(commands[-1]) if commands else 0.0,
+        "bike_speed_mps": float(np.mean(settled)) if settled else float("nan"),
+        "bike_distance_m": float(np.linalg.norm(d.xpos[frame, :2] - start_xy)),
         "bike": bike,
         "task": ctl.policy.task_name,
         "stopped": ctl.policy.stop_reason,
@@ -291,7 +336,17 @@ def _rehearse(ctl, bike, seconds, offset, push, seed, bike_held, start_offsets, 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--task", default="laai_sit_hold", choices=["laai_sit_hold", *POLICY_TASKS])
-    ap.add_argument("--policy", default=None, help="laai_sit: policy.pt (default: newest run)")
+    ap.add_argument(
+        "--policy",
+        default=None,
+        help="laai_sit: policy.pt (default: newest sit run); laai_push: required",
+    )
+    ap.add_argument(
+        "--speed",
+        type=float,
+        default=0.0,
+        help="laai_push: the stick's forward command from 1 s after A, m/s",
+    )
     ap.add_argument("--bike", default="puky_bike")
     ap.add_argument("--seconds", type=float, default=6.0, help="how long the task runs")
     ap.add_argument("--offset", type=float, default=0.1, help="start posture error per joint, rad")
@@ -323,6 +378,7 @@ def main() -> None:
         policy=args.policy,
         bike_held=args.bike_held,
         start_offsets=start,
+        speed=args.speed,
     )
     s = result["split"]
     held = "held by the helper" if args.bike_held else "released"
@@ -332,10 +388,16 @@ def main() -> None:
         f"  largest trunk tilt from the seated orientation: {result['max_tilt_change_deg']:.1f} deg"
     )
     print(f"  largest joint torque: {result['max_torque_ratio']:.0%} of its limit")
-    if result["task"] == "laai_sit":
+    print(f"  fastest joint: {result['max_joint_speed']:.1f} rad/s ({result['fastest_joint']})")
+    if result["task"] in ("laai_sit", "laai_push"):
         print(
             f"  policy actions: max |action| {result['max_action']:.2f}, "
             f"mean jump per step {result['mean_action_jump']:.3f}"
+        )
+    if result["task"] == "laai_push":
+        print(
+            f"  command {result['command_mps']:.2f} m/s: bike speed {result['bike_speed_mps']:.2f} "
+            f"m/s (from 2 s after the command), {result['bike_distance_m']:.2f} m travelled"
         )
     print(f"  safety stop: {result['stopped'] or 'none'}")
 
