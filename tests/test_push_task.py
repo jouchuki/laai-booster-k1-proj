@@ -58,6 +58,7 @@ def test_both_tasks_differ_only_in_their_rewards():
         assert load_runner_cls(task_id) is PushRunner
     watching = push.push_env_cfg(play=True)
     assert not watching.curriculum and "saddle_position" not in watching.events
+    assert "wheel_friction" not in watching.events
 
 
 def test_steer_task_swaps_the_line_for_the_turn_rate():
@@ -86,6 +87,26 @@ def test_steer_task_swaps_the_line_for_the_turn_rate():
     assert load_rl_cfg(push.STEER_TASK_ID).experiment_name == "laai_push"
 
 
+def test_wheel_friction_is_one_value_per_episode_for_both_wheels():
+    cfg = push.push_env_cfg(shaped=True)
+    cfg.scene.num_envs = 64
+    cfg.seed = 3
+    cfg.events.pop("push_robot")
+    env = ManagerBasedRlEnv(cfg, device="cpu")
+    try:
+        env.reset()
+        model = env.sim.mj_model
+        wheels = ("bike/front_wheel", "bike/rear_wheel")
+        dofs = [model.jnt_dofadr[model.joint(w).id] for w in wheels]
+        friction = env.sim.model.dof_frictionloss[:, dofs]
+        low, high = push.WHEEL_FRICTION_NM
+        assert torch.equal(friction[:, 0], friction[:, 1])  # same for both wheels
+        assert (friction >= low).all() and (friction <= high).all()
+        assert friction[:, 0].std() > 0.1 * (high - low)  # differs between episodes
+    finally:
+        env.close()
+
+
 def test_command_is_forward_speed_only():
     command = push.push_env_cfg().commands[push.COMMAND]
     assert command.ranges.lin_vel_x == push.SPEED_STAGES[0]["lin_vel_x"]
@@ -100,6 +121,7 @@ def env():
     cfg.seed = 42
     cfg.events.pop("push_robot")
     cfg.events.pop("saddle_position")
+    cfg.events.pop("wheel_friction")
     env = ManagerBasedRlEnv(cfg, device="cpu")
     yield env
     env.close()
@@ -252,6 +274,7 @@ def steer_env():
     cfg.seed = 5
     cfg.events.pop("push_robot")
     cfg.events.pop("saddle_position")
+    cfg.events.pop("wheel_friction")
     cfg.commands[push.COMMAND].ranges.ang_vel_z = (-1.0, 1.0)  # wider than the cap allows
     env = ManagerBasedRlEnv(cfg, device="cpu")
     yield env
@@ -310,6 +333,7 @@ def form_env():
     cfg.seed = 7
     cfg.events.pop("push_robot")
     cfg.events.pop("saddle_position")
+    cfg.events.pop("wheel_friction")
     env = ManagerBasedRlEnv(cfg, device="cpu")
     yield env
     env.close()

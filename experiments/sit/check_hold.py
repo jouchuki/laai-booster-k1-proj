@@ -51,7 +51,8 @@ PREPARE_STEPS = 500  # booster_deploy's standing preparation: 500 commands, 2 ms
 # Policy tasks and their ankle damping, as registered in laai_sit.py and laai_push.py (None:
 # k1_walk's 1.0).
 SIT_TASKS = {"laai_sit": None, "laai_sit_ankle_kd15": 1.5}
-PUSH_TASKS = {"laai_push": None, "laai_push_ankle_kd15": 1.5}
+PUSH_TASKS = {"laai_push": None, "laai_push_ankle_kd15": 1.5, "laai_push_soft_arms": 1.5}
+ARM_STIFFNESS = {"laai_push_soft_arms": 0.5}  # arm stiffness share (default 1)
 POLICY_TASKS = {**SIT_TASKS, **PUSH_TASKS}
 
 
@@ -101,7 +102,10 @@ def task_cfg(task, task_name: str, bike: str, policy: Path | str | None = None):
             raise FileNotFoundError("No push policy: give --policy (an exported push policy.pt)")
         push = load_task_module(PUSH_TASK_FILE)
         return push.LaaiPushTaskCfg(
-            bike=bike, policy_file=str(Path(policy).resolve()), ankle_kd=PUSH_TASKS[task_name]
+            bike=bike,
+            policy_file=str(Path(policy).resolve()),
+            ankle_kd=PUSH_TASKS[task_name],
+            arm_stiffness_scale=ARM_STIFFNESS.get(task_name, 1.0),
         )
     if task_name in SIT_TASKS:
         policy = policy or newest_policy()

@@ -21,7 +21,7 @@ tasks train on exactly the same scene and command, and differ only in their rewa
 | `runner.py` | Runs that test at the last checkpoint and logs it (with the turning cases for Steer) |
 | `sweep.py` | The reward sweep: reward sets, stages, pass/fail gates and ranking ([below](#reward-sweep)) |
 | `export.py` | Export to booster_deploy's policy format (all tasks have the same interface) |
-| `deploy/laai_push.py` | Robot tasks `laai_push` and `laai_push_ankle_kd15`: the sit robot task with a forward speed from the remote's stick ([Robot task](#robot-task)) |
+| `deploy/laai_push.py` | Robot tasks `laai_push`, `laai_push_ankle_kd15` and `laai_push_soft_arms`: the sit robot task with a forward speed from the remote's stick ([Robot task](#robot-task)) |
 
 ## Robot task
 
@@ -33,6 +33,15 @@ damping after any stop. It adds one thing, the speed command:
   told 0 (sit still). Backward, sideways and turning are always 0.
 - The joint-speed stop is 8 rad/s instead of laai_sit's 4: pushing swings the knees at
   3.2-5.5 rad/s.
+
+`laai_push_soft_arms` is `laai_push_ankle_kd15` with the eight arm joints at half stiffness
+(20 -> 10 Nm/rad; damping x 0.71, the same damping ratio), for X too. On the 2026-12-03 robot
+test the arms held about twice the simulated torque, the left shoulder up to a third of its
+limit without pause, and the left arm overheated ([notes](robot_tests/2026-12-03/notes.md)).
+Half the stiffness halves that holding torque for the same hand offset. The arms' tracking stop
+widens to 0.6 rad, so it still trips at the same torque. In rehearsal (both policies, 0 and 0.15
+m/s, joints 0.15 rad off, 40 N push) the legs and the bike speed hardly change and the stops
+are the same.
 
 `robot/install.sh push POLICY.pt` installs it together with `laai_sit.py`, whose classes it
 reuses; `robot/setup_robot.sh ROBOT_IP push POLICY.pt` also copies it to the robot.
@@ -61,6 +70,7 @@ the low end of the stick.
 | Command | 20% zero (sit still); otherwise 0.15-0.3 m/s forward, widened to 0.15-0.6 m/s at iteration 1500. A new command every 3-8 s |
 | Straight line | The line the bike starts on (not in the Steer task). The policy cannot sense its offset from it; the critic can |
 | Saddle | Per episode, the saddle's collision surface moves as one piece by up to 2 cm forward or back and 1.5 cm up or down (`SADDLE_SHIFT_X`, `SADDLE_SHIFT_Z`). The visible saddle does not move |
+| Wheels | Per episode, both wheels get the same friction loss, 0-0.6 Nm (`WHEEL_FRICTION_NM`): from free rolling to about a carpet (rolling-resistance coefficient about 0.05). Before 2026-12-03 the wheels rolled almost freely, and the policies barely moved the real Puky ([robot test](robot_tests/2026-12-03/notes.md)) |
 | Episode | 20 s. Ends early when the bike tilts more than 20 deg or the trunk more than 35 deg from seated |
 | Pushes, motor and body randomization, torque limits, PPO | As [sit_free](../sit_free/README.md) (pushes of at most 0.2 m/s) |
 | Training | 3,000 iterations by default, logged to `logs/laai_push/` and W&B group `laai_push` |

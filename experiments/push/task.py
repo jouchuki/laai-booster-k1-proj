@@ -70,6 +70,14 @@ COMMAND = "twist"  # the walk task's command name, so mjlab's velocity terms wor
 SADDLE_SHIFT_X = 0.02  # m, forward or back
 SADDLE_SHIFT_Z = 0.015  # m, higher or lower
 
+# --- Rolling resistance randomization (per episode) --------------------------------------------
+# The model's wheels spin almost freely (damping 0.002), so the policies learned to push a bike
+# that rolls 1.5-3x faster than commanded; on the real Puky (tyres, bearings, floor) they barely
+# moved it. Each episode gives both wheels the same friction loss, from free to about a carpet:
+# 0.6 Nm per wheel is 5.5 N at the 0.11 m wheel radius, 11 N in all, a rolling-resistance
+# coefficient of about 0.05 for robot plus bike. In rehearsal 0.5 Nm halves the distance pushed.
+WHEEL_FRICTION_NM = (0.0, 0.6)
+
 # --- The speed command -------------------------------------------------------------------------
 STANDING_SHARE = 0.2  # share of commands that are zero: sit still
 # Non-zero commands start at 0.15 m/s: below that, standing still already earns much of the
@@ -778,6 +786,17 @@ def push_env_cfg(
                 "operation": "add",
                 "shared_random": True,
                 "asset_cfg": SceneEntityCfg("bike", geom_names=(r"saddle_surface_\d+",)),
+            },
+        )
+        # One rolling resistance for both wheels, new in every episode.
+        cfg.events["wheel_friction"] = EventTermCfg(
+            mode="reset",
+            func=dr.joint_friction,
+            params={
+                "ranges": WHEEL_FRICTION_NM,
+                "operation": "abs",
+                "shared_random": True,
+                "asset_cfg": SceneEntityCfg("bike", joint_names=("front_wheel", "rear_wheel")),
             },
         )
     control_dt = cfg.decimation * cfg.sim.mujoco.timestep

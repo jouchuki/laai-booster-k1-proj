@@ -6,6 +6,11 @@
     seated pose and gains, X and A, the safety stops, damping after any stop.
   * "laai_push_ankle_kd15": "laai_push" with ankle damping 1.5 instead of 1.0, as
     "laai_sit_ankle_kd15" (the one that ran without ankle shaking on the robot).
+  * "laai_push_soft_arms": "laai_push_ankle_kd15" with the arms at SOFT_ARMS of their
+    stiffness. On 2026-12-03 the real arms held about twice the simulated torque (left shoulder
+    up to a third of its limit, constantly) and the left arm overheated: the hands do not sit
+    on the bar where the model puts them. Half the stiffness halves that constant torque for
+    the same offset. The arms' tracking stop widens to match (laai_sit.py).
 
 The speed command: full stick forward asks for MAX_SPEED_MPS. Commands below MIN_SPEED_MPS are
 sent as zero (sit still): the push tasks trained on 0 or on MIN_SPEED_MPS and above, never on
@@ -39,6 +44,7 @@ MIN_SPEED_MPS = 0.15  # the slowest speed trained; below it the policy is told t
 # experiments/sit/check_hold.py). 8 rad/s is 1.7x that and half laai_walk's 15 rad/s, so a
 # growing shake (the 2026-11-19 ankle roll: 0.7, 1.2, 1.6, 2.2, 3.2, 4.7 rad/s) still trips it.
 MAX_JOINT_VEL = 8.0
+SOFT_ARMS = 0.5  # arm stiffness share in laai_push_soft_arms (k1_walk: 20 Nm/rad -> 10)
 
 
 def push_command(vx: float) -> float:
@@ -88,3 +94,6 @@ class LaaiPushTaskCfg(LaaiSitTaskCfg):
 
 register_task("laai_push", LaaiPushTaskCfg())
 register_task("laai_push_ankle_kd15", LaaiPushTaskCfg(ankle_kd=ANKLE_KD))
+register_task(
+    "laai_push_soft_arms", LaaiPushTaskCfg(ankle_kd=ANKLE_KD, arm_stiffness_scale=SOFT_ARMS)
+)
