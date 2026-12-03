@@ -1,0 +1,28 @@
+{
+  "seed": 54821,
+  "worlds": 32,
+  "min_segment_progress": 0.8,
+  "max_endpoint_error_m": 0.5,
+  "route": {
+    "completion_fraction": 0.15625,
+    "survival_fraction": 1.0,
+    "mean_endpoint_error_m": 2.251145124435425,
+    "mean_path_error_m": 1.3526771068572998
+  },
+  "forward": {
+    "segments": 64,
+    "segment_completion_fraction": 0.390625,
+    "signed_distance_ratio": 0.7803302158868132,
+    "speed_mae_mps": 0.07974216209781132,
+    "correct_direction_fraction": 0.9606910608560614,
+    "sample_count": 20606
+  },
+  "reverse": {
+    "segments": 27,
+    "segment_completion_fraction": 0.0,
+    "signed_distance_ratio": -0.034863239147129854,
+    "speed_mae_mps": 0.4052712363211682,
+    "correct_direction_fraction": 0.027938557435440783,
+    "sample_count": 8984
+  }
+}
