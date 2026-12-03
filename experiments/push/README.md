@@ -141,8 +141,11 @@ Their returns are not comparable: the reward sums differ. Compare the task metri
 **Final evaluation** (`evaluation.json`, W&B `Evaluation/*`): 32 worlds, one 10 s episode at
 each command of 0, 0.2 and 0.4 m/s, deterministic actions, no pushes, no sensor noise, the
 nominal saddle; measured after the first 2 s. It reports the metrics above plus steps per
-second, for the policy and for zero actions. Zero actions do not move the bike, so a policy
-has learned to push only where its speed error is below the command itself.
+second and `step_length_m`, for the policy and for zero actions. Zero actions do not move the
+bike, so a policy has learned to push only where its speed error is below the command itself.
+`step_length_m` is a foot's mean horizontal travel from lift-off to its next touchdown, over
+all steps of all worlds; a foot sliding along the floor takes no step, and the field is empty
+when no foot stepped.
 
 Every row also has `command_yaw_rate_rad_s`, `mean_yaw_rate_rad_s`, `yaw_rate_error_rad_s`
 (mean of |command - yaw rate|) and `heading_drift_deg` (heading against the commanded one at
@@ -186,6 +189,10 @@ too. Each task uses only the terms it has, so the Steer task's `all` has 19 term
 then tracking (`quality`: 1 - error / command, averaged over the moving rows; a turning row
 averages its speed and turn-rate scores). It
 writes `results.md` and `results.json` next to the manifest in `logs/laai_push/sweeps/<sweep>/`.
+The table also gives each configuration's step length and steps per second, averaged over the
+moving rows and the seeds. They do not affect the ranking: they show the gait, for example
+whether a reward change gives longer steps (runs evaluated before step length was measured
+show "-").
 
 The gates matter. Re-evaluated on CPU (16 worlds, 2026-11-26), the archived Simple run tracks
 the speed (error 0.05-0.07 m/s) but spends all of its moving time above 90% of a torque

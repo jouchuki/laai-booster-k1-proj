@@ -210,6 +210,39 @@ def test_evaluation_reports_each_speed_for_policy_and_zero_actions():
     assert still["speed_error_mps"] < 0.02
     assert moving["speed_error_mps"] == pytest.approx(0.2, abs=0.02), "the baseline stays put"
     assert moving["torque_ratio_max"] < 0.9
+    assert still["step_length_m"] is None and moving["step_length_m"] is None, "no steps"
+
+
+def test_step_length_is_the_travel_in_the_air_from_lift_off_to_touchdown():
+    from experiments.push.evaluate import StepLengths
+
+    def feet(left, right):
+        return torch.tensor([[left, right]])
+
+    def xy(left_x, right_x):
+        return torch.tensor([[[left_x, 0.1], [right_x, -0.1]]])
+
+    yes = torch.tensor([True])
+    # Right foot in the air at the start: its first touchdown has no lift-off, so no step.
+    tracker = StepLengths(feet(True, False), xy(0.0, 0.0))
+    tracker.update(feet(True, True), xy(0.0, 0.05), yes)
+    assert tracker.mean() is None
+    # The left foot slides 0.1 m along the floor: no step either.
+    tracker.update(feet(True, True), xy(0.1, 0.05), yes)
+    assert tracker.mean() is None
+    # It lifts at x = 0.1 and lands at x = 0.4: a 0.3 m step.
+    tracker.update(feet(False, True), xy(0.1, 0.05), yes)
+    tracker.update(feet(False, True), xy(0.3, 0.05), yes)
+    tracker.update(feet(True, True), xy(0.4, 0.05), yes)
+    assert tracker.mean() == pytest.approx(0.3)
+    # The right foot steps 0.1 m, but outside the counted time: the mean stays 0.3 m.
+    tracker.update(feet(True, False), xy(0.4, 0.05), yes)
+    tracker.update(feet(True, True), xy(0.4, 0.15), torch.tensor([False]))
+    assert tracker.mean() == pytest.approx(0.3)
+    # Counted, it makes the mean (0.3 + 0.1) / 2.
+    tracker.update(feet(True, False), xy(0.4, 0.15), yes)
+    tracker.update(feet(True, True), xy(0.4, 0.25), yes)
+    assert tracker.mean() == pytest.approx(0.2)
 
 
 @pytest.fixture(scope="module")
