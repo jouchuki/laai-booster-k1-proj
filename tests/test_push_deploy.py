@@ -69,6 +69,30 @@ def test_registered_push_tasks(push):
     assert base.robot.joint_damping[names.index("left_ankle_roll_joint")] == 1.0
 
 
+def test_soft_arms_halve_arm_stiffness_only(sit, push, zero):
+    from booster_deploy.utils.registry import get_task
+
+    ankle, soft = get_task("laai_push_ankle_kd15"), get_task("laai_push_soft_arms")
+    names = list(soft.robot.joint_names)
+    arms = [i for i, n in enumerate(names) if "shoulder" in n or "elbow" in n]
+    assert len(arms) == 8
+    for i, name in enumerate(names):
+        kp, kd = soft.robot.joint_stiffness[i], soft.robot.joint_damping[i]
+        if i in arms:
+            assert kp == pytest.approx(ankle.robot.joint_stiffness[i] * push.SOFT_ARMS), name
+            assert kd == pytest.approx(ankle.robot.joint_damping[i] * push.SOFT_ARMS**0.5), name
+        else:
+            assert (kp, kd) == (ankle.robot.joint_stiffness[i], ankle.robot.joint_damping[i])
+    # X slides to the seated pose with the same (soft) gains.
+    assert list(soft.robot.prepare_state.stiffness) == list(soft.robot.joint_stiffness)
+    # The arms' tracking stop widens by the same factor; the legs' stays.
+    ctl = check_hold.make_controller(None, "puky_bike", "laai_push_soft_arms", zero)
+    limit = ctl.policy._tracking_limit
+    assert float(limit[arms[0]]) == pytest.approx(sit.MAX_TRACKING_ERROR / push.SOFT_ARMS)
+    knee = float(limit[names.index("left_knee_pitch_joint")])
+    assert knee == pytest.approx(sit.MAX_TRACKING_ERROR)
+
+
 def test_stick_maps_to_trained_speeds_only(push):
     assert push.push_command(0.0) == 0.0
     assert push.push_command(0.1) == 0.0, "below the slowest trained speed: sit still"

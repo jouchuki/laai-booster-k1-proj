@@ -842,6 +842,12 @@ python3 scripts/dry_run.py --task laai_push --vx 0.2 --seconds 10 | tee logs/dry
 python3 scripts/deploy.py --task laai_push_ankle_kd15
 ```
 
+If an arm gets hot (the 2026-12-03 test: the left arm), the same with the arms at half stiffness:
+
+```bash
+python3 scripts/deploy.py --task laai_push_soft_arms
+```
+
 X slides to the seated pose, then `r` (A) within a few seconds starts the policy with the stick
 at rest: it sits. Push the stick forward a little past half (0.15 m/s) with the bike held, then
 let the bike roll with a person walking beside it. Let go of the stick to sit still; Ctrl+C stops
