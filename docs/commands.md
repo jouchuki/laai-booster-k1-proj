@@ -680,8 +680,10 @@ for zero actions. The run has learned to balance where `beats_zero_action_at_mps
 
 ## Train the bike-walking tasks
 
-`LAAI-K1-Push-Puky-Simple` and `LAAI-K1-Push-Puky-Shaped` push the free bike along a straight
-line at a commanded speed, with a minimal and a shaped reward; setup and metrics:
+`LAAI-K1-Push-Puky-Simple`, `LAAI-K1-Push-Puky-Shaped` and `LAAI-K1-Push-Puky-Form` push the
+free bike along a straight line at a commanded speed, with a minimal, a shaped, and a shaped
+plus riding-form reward. `LAAI-K1-Push-Puky-Steer` uses the riding-form rewards but also
+follows a commanded turn rate, like the walk policy's joystick. Setup and metrics:
 [experiments/push/README.md](../experiments/push/README.md). Output goes to `logs/laai_push/`.
 
 ### Linux GPU cluster: smoke job, then both runs on Hex
@@ -701,11 +703,155 @@ sbatch --job-name=push-simple cluster/train.slurm LAAI-K1-Push-Puky-Simple --age
 sbatch --job-name=push-shaped cluster/train.slurm LAAI-K1-Push-Puky-Shaped --agent.run-name shaped-run1
 ```
 
+The riding-form task (shaped rewards plus trunk-to-bike, leg band, bike collision and step
+symmetry):
+
+```bash
+sbatch --job-name=push-form cluster/train.slurm LAAI-K1-Push-Puky-Form --agent.run-name form-run1
+```
+
+The steering task (forward speed and turn rate; its evaluation adds turning cases):
+
+```bash
+sbatch --job-name=push-steer cluster/train.slurm LAAI-K1-Push-Puky-Steer --agent.run-name steer-run1
+```
+
 ### Linux and macOS: CPU smoke run
 
 ```bash
 uv run --group train python scripts/train.py LAAI-K1-Push-Puky-Shaped --gpu-ids None --env.scene.num-envs 8 --agent.max-iterations 2 --agent.logger tensorboard
 ```
+
+The steering task:
+
+```bash
+uv run --group train python scripts/train.py LAAI-K1-Push-Puky-Steer --gpu-ids None --env.scene.num-envs 8 --agent.max-iterations 2 --agent.logger tensorboard
+```
+
+## Sweep the push rewards
+
+Which reward terms, at which weights, the push task needs; stages, gates and ranking:
+[experiments/push/README.md](../experiments/push/README.md#reward-sweep). Every run trains
+`LAAI-K1-Push-Puky-Form` (or, with `--task LAAI-K1-Push-Puky-Steer`, the steering task) with
+weights overridden on the command line.
+
+### Linux GPU cluster: one stage on Hex
+
+From the repository root on the login node. List the runs, check them with SLURM, then submit
+(24 GPU jobs for the `groups` stage at 2 seeds):
+
+```bash
+uv run --no-sync --group train python scripts/sweep_push.py plan groups
+```
+
+```bash
+uv run --no-sync --group train python scripts/sweep_push.py submit groups --seeds 2 --test-only
+```
+
+```bash
+uv run --no-sync --group train python scripts/sweep_push.py submit groups --seeds 2
+```
+
+When the jobs finish, rank them (the folder is printed at submission):
+
+```bash
+uv run --no-sync --group train python scripts/sweep_push.py collect logs/laai_push/sweeps/<sweep>
+```
+
+Then the next stage from the simplest passing set, for example:
+
+```bash
+uv run --no-sync --group train python scripts/sweep_push.py submit terms --base simple+gait+motors --seeds 2
+```
+
+The same stages for the steering task (`plan`, `submit` and its options all take `--task`):
+
+```bash
+uv run --no-sync --group train python scripts/sweep_push.py submit groups --task LAAI-K1-Push-Puky-Steer --seeds 2 --test-only
+```
+
+```bash
+uv run --no-sync --group train python scripts/sweep_push.py submit groups --task LAAI-K1-Push-Puky-Steer --seeds 2
+```
+
+`--cpu` submits to `cluster/train_cpu.slurm` instead; `--time`, `--num-envs`,
+`--iterations` and `--init-policy-from` apply to every run; `--only a,b` keeps some configs.
+
+### Linux and macOS: local smoke sweep
+
+Trains each run here, one after another (2 iterations, 8 environments, TensorBoard only):
+
+```bash
+uv run --group train python scripts/sweep_push.py submit groups --local --only simple,all --seeds 1 --iterations 2
+```
+
+The steering task:
+
+```bash
+uv run --group train python scripts/sweep_push.py submit groups --task LAAI-K1-Push-Puky-Steer --local --only simple --seeds 1 --iterations 2
+```
+
+## Robot test: the push policy
+
+`laai_push` runs an exported push policy around the seated pose with a forward speed from the
+remote's stick (full stick 0.3 m/s; below 0.15 m/s it sits still). Everything else is
+`laai_sit`: same placement, people, X and A, safety stops and damping. Setup and rehearsal
+results: [experiments/push/README.md](../experiments/push/README.md#robot-task). Replace
+`POLICY.pt` with the exported policy, for example
+`experiments/push/runs/no-step_symmetry-s42/policy.pt`.
+
+### Linux and macOS: export a push checkpoint
+
+```bash
+uv run --group train python -m experiments.push.export --checkpoint CHECKPOINT.pt --out POLICY.pt --device cpu
+```
+
+### Linux and macOS: rehearse it in simulation on the bike
+
+Sitting still, then pushing at 0.2 m/s with the bike released:
+
+```bash
+uv run --group sim python experiments/sit/check_hold.py --task laai_push_ankle_kd15 --policy POLICY.pt --seconds 10
+```
+
+```bash
+uv run --group sim python experiments/sit/check_hold.py --task laai_push_ankle_kd15 --policy POLICY.pt --speed 0.2 --seconds 10
+```
+
+### Linux and macOS host: copy to the robot
+
+```bash
+bash robot/setup_robot.sh ROBOT_IP push POLICY.pt
+```
+
+### Robot (Linux): dry run with the robot placed on the bike, then the policy
+
+The dry run at zero speed, then with a 0.2 m/s command (no motor moves in either):
+
+```bash
+cd ~/booster_deploy && source .venv/bin/activate
+source /opt/booster/BoosterRos2Interface/install/setup.bash
+python3 scripts/dry_run.py --task laai_push --seconds 10 | tee logs/dry_run_report_$(date +%Y%m%d_%H%M%S).txt
+```
+
+```bash
+python3 scripts/dry_run.py --task laai_push --vx 0.2 --seconds 10 | tee logs/dry_run_report_$(date +%Y%m%d_%H%M%S).txt
+```
+
+```bash
+python3 scripts/deploy.py --task laai_push_ankle_kd15
+```
+
+If an arm gets hot (the 2026-12-03 test: the left arm), the same with the arms at half stiffness:
+
+```bash
+python3 scripts/deploy.py --task laai_push_soft_arms
+```
+
+X slides to the seated pose, then `r` (A) within a few seconds starts the policy with the stick
+at rest: it sits. Push the stick forward a little past half (0.15 m/s) with the bike held, then
+let the bike roll with a person walking beside it. Let go of the stick to sit still; Ctrl+C stops
+into damping (limp) mode. Never add `--exit-mode walking`.
 
 ## Robot test: Puky push without step symmetry
 
@@ -728,7 +874,9 @@ In the Linux rehearsal the bike advanced 3.36 m in 12 s at a 0.2 m/s command. St
 from the placement measured in the November 19 seated test, it advanced 3.25 m over the
 same interval. At 0.3 and 0.4 m/s the left knee exceeded the seated controller's 4 rad/s
 stop. The robot task therefore accepts forward commands from zero to 0.2 m/s. Sideways, reverse and yaw
-commands are zero. Hardware behavior still requires a K1 test.
+commands are zero. This controller has been rehearsed in simulation. On December 3 the same seed was tested
+with `laai_push_ankle_kd15`. It pushed a few steps and fell over. See the
+[robot test notes](../experiments/push/robot_tests/2026-12-03/notes.md).
 
 **Linux and macOS host**, from the repository root, install the task and its bundled actor
 into the Booster checkout and copy them to the robot. Replace `ROBOT_IP` with its address.

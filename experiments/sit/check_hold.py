@@ -14,17 +14,19 @@ policy at 50 Hz, effort limits), in the same order as on the robot:
 
 --task laai_sit runs a trained policy (--policy, default: policy.pt of the newest sit run)
 instead of holding the pose. It prints the weight split (saddle, feet, hands), the tilt, the
-largest torque against its limit, the policy's actions and any safety stop. --push N pushes the
-trunk sideways with N newtons for 0.3 s halfway through.
+largest torque against its limit, the fastest joint, the policy's actions and any safety stop.
+--push N pushes the trunk sideways with N newtons for 0.3 s halfway through.
 
---task laai_push_no_step_symmetry rehearses the straight-line push policy on the same bike.
-Use --forward-speed to set its command, in m/s.
+--task laai_push (experiments/push/deploy/laai_push.py) runs a push policy (--policy, required)
+with --speed m/s on the stick from 1 s after A, and also prints the bike's speed and distance.
+The bundled laai_push_no_step_symmetry takes its forward speed at A.
 
 Linux and macOS, from the repository root (headless report):
     uv run --group sim python experiments/sit/check_hold.py
     uv run --group sim python experiments/sit/check_hold.py --offset 0.15 --push 60
     uv run --group sim python experiments/sit/check_hold.py --task laai_sit --bike-held
     uv run --group sim python experiments/sit/check_hold.py --task laai_sit --policy experiments/sit/runs/run1/policy.pt
+    uv run --group sim python experiments/sit/check_hold.py --task laai_push_ankle_kd15 --policy POLICY.pt --speed 0.2 --seconds 10
 
 macOS host, with the viewer:
     uv run --group sim mjpython experiments/sit/check_hold.py --viewer
@@ -45,11 +47,16 @@ import numpy as np
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 TASK_FILE = REPO_ROOT / "experiments" / "sit" / "deploy" / "laai_sit.py"
-PREPARE_STEPS = 500  # booster_deploy's standing preparation: 500 commands, 2 ms apart (1 s)
-# Policy tasks and their ankle damping, as registered in laai_sit.py (None: k1_walk's 1.0).
-POLICY_TASKS = {"laai_sit": None, "laai_sit_ankle_kd15": 1.5}
-PUSH_TASK = "laai_push_no_step_symmetry"
 PUSH_DIR = REPO_ROOT / "experiments" / "push"
+PUSH_TASK_FILE = PUSH_DIR / "deploy" / "laai_push.py"
+PUSH_TASK = "laai_push_no_step_symmetry"
+PREPARE_STEPS = 500  # booster_deploy's standing preparation: 500 commands, 2 ms apart (1 s)
+# Policy tasks and their ankle damping, as registered in laai_sit.py and laai_push.py (None:
+# k1_walk's 1.0).
+SIT_TASKS = {"laai_sit": None, "laai_sit_ankle_kd15": 1.5}
+PUSH_TASKS = {"laai_push": None, "laai_push_ankle_kd15": 1.5, "laai_push_soft_arms": 1.5}
+ARM_STIFFNESS = {"laai_push_soft_arms": 0.5}  # arm stiffness share (default 1)
+POLICY_TASKS = {**SIT_TASKS, **PUSH_TASKS}
 
 
 def booster_deploy_dir() -> Path | None:
@@ -59,17 +66,20 @@ def booster_deploy_dir() -> Path | None:
     return None
 
 
-def load_task_module(path: Path = TASK_FILE):
-    """Load a repository task under its installed Booster module name."""
+def load_task_module(task_file: Path = TASK_FILE):
+    """Import a repository task file (laai_sit.py, or laai_push.py) as booster_deploy's task
+    module, without installing it."""
     root = booster_deploy_dir()
     if root is None:
         raise ModuleNotFoundError("booster_deploy not found; run: bash scripts/setup_booster.sh")
     if str(root) not in sys.path:
         sys.path.insert(0, str(root))
-    name = f"tasks.locomotion.robots.k1.{path.stem}"
+    if task_file != TASK_FILE:
+        load_task_module()  # laai_push.py imports laai_sit.py from the same package
+    name = f"tasks.locomotion.robots.k1.{task_file.stem}"
     if name in sys.modules:
         return sys.modules[name]
-    spec = importlib.util.spec_from_file_location(name, path)
+    spec = importlib.util.spec_from_file_location(name, task_file)
     module = importlib.util.module_from_spec(spec)
     sys.modules[name] = module
     spec.loader.exec_module(module)
@@ -94,7 +104,17 @@ def task_cfg(task, task_name: str, bike: str, policy: Path | str | None = None):
         module = load_task_module(PUSH_DIR / "deploy" / f"{PUSH_TASK}.py")
         policy = policy or PUSH_DIR / "runs" / "no-step_symmetry-s42" / "policy.pt"
         return module.PushNoStepSymmetryTaskCfg(bike=bike, policy_file=str(Path(policy).resolve()))
-    if task_name in POLICY_TASKS:
+    if task_name in PUSH_TASKS:
+        if policy is None:
+            raise FileNotFoundError("No push policy: give --policy (an exported push policy.pt)")
+        push = load_task_module(PUSH_TASK_FILE)
+        return push.LaaiPushTaskCfg(
+            bike=bike,
+            policy_file=str(Path(policy).resolve()),
+            ankle_kd=PUSH_TASKS[task_name],
+            arm_stiffness_scale=ARM_STIFFNESS.get(task_name, 1.0),
+        )
+    if task_name in SIT_TASKS:
         policy = policy or newest_policy()
         if policy is None:
             raise FileNotFoundError(
@@ -103,7 +123,7 @@ def task_cfg(task, task_name: str, bike: str, policy: Path | str | None = None):
         return task.LaaiSitTaskCfg(
             bike=bike, policy_file=str(Path(policy).resolve()), ankle_kd=POLICY_TASKS[task_name]
         )
-    raise ValueError(f"unknown task {task_name!r}")
+    raise ValueError(f"unknown task {task_name!r} (laai_sit_hold, {', '.join(POLICY_TASKS)})")
 
 
 def make_controller(task, bike: str, task_name: str = "laai_sit_hold", policy=None):
@@ -204,16 +224,25 @@ def rehearse(
     policy: Path | str | None = None,
     bike_held: bool = False,
     start_offsets: dict[str, float] | None = None,
-    forward_speed: float = 0.0,
+    speed: float = 0.0,
+    *,
+    forward_speed: float | None = None,
 ) -> dict:
-    """Run the robot sequence (placed by hand, X, A, task) and return what happened."""
+    """Run the robot sequence (placed by hand, X, A, task) and return what happened. `speed`
+    (m/s, laai_push only) is the stick's command from 1 s after A, as an operator would give
+    it once the policy runs. The named no-step-symmetry task takes the command at A.
+    `forward_speed` is an alias for `speed`."""
     task = load_task_module()
     ctl = make_controller(task, bike, task_name, policy)
-    if forward_speed:
-        if ctl.vel_command is None or not 0 <= forward_speed <= ctl.vel_command.vx_forward_max:
-            raise ValueError(f"Unsupported forward speed {forward_speed} for {task_name}")
-        ctl.vel_command.lin_vel_x = forward_speed
-    args = (ctl, bike, seconds, offset, push, seed, bike_held, start_offsets)
+    if forward_speed is not None:
+        if speed and speed != forward_speed:
+            raise ValueError("speed and forward_speed must agree")
+        speed = forward_speed
+    if task_name == PUSH_TASK and not 0 <= speed <= ctl.vel_command.vx_forward_max:
+        raise ValueError(f"Unsupported forward speed {speed} for {task_name}")
+    if speed and ctl.vel_command is None:
+        raise ValueError(f"{task_name} takes no speed command (laai_push does)")
+    args = (ctl, bike, seconds, offset, push, seed, bike_held, start_offsets, speed)
     if not viewer:
         return _rehearse(*args, None)
     import mujoco.viewer
@@ -236,7 +265,9 @@ def placement_from_log(path: Path | str, seconds: float = 1.0) -> dict[str, floa
     return {n: float(a - s) for n, a, s in zip(names, q, seated, strict=True)}
 
 
-def _rehearse(ctl, bike, seconds, offset, push, seed, bike_held, start_offsets, viewer) -> dict:
+def _rehearse(
+    ctl, bike, seconds, offset, push, seed, bike_held, start_offsets, speed, viewer
+) -> dict:
     m, d = ctl.model, ctl.data
     seated = np.array(ctl.cfg.robot.default_joint_pos)
 
@@ -263,15 +294,26 @@ def _rehearse(ctl, bike, seconds, offset, push, seed, bike_held, start_offsets, 
     d.eq_active[m.equality("helper_holds_bike").id] = int(bike_held)
     ctl.update_state()
     ctl.start()
-    frame = m.body("bike/frame").id
-    start_x = float(d.xpos[frame, 0])
     weight = m.body_subtreemass[m.body("trunk").id] * 9.81
-    loads, tilts, actions = [], [], []
+    loads, tilts, actions, bike_speeds, commands, joint_speeds = [], [], [], [], [], []
+    frame = m.body("bike/frame").id
+    start_xy = d.xpos[frame, :2].copy()
+    velocity = np.zeros(6)
     steps = int(seconds / ctl.cfg.policy_dt)
+    command_start_s = 0.0 if ctl.policy.task_name == PUSH_TASK else 1.0
     for k in range(steps):
         ctl.push[:] = [0, push, 0] if push and steps // 2 <= k < steps // 2 + 15 else 0
         ctl.update_state()
+        if ctl.vel_command is not None:
+            # The stick, as booster_deploy reads it on the robot (the task clamps it further).
+            stick = speed if k * ctl.cfg.policy_dt >= command_start_s else 0.0
+            ctl.vel_command.lin_vel_x = ctl.vel_command.clamp_vx(stick)
         targets = ctl.policy_step()
+        if ctl.vel_command is not None:
+            commands.append(ctl.vel_command.lin_vel_x)  # as the policy saw it
+        joint_speeds.append(np.abs(d.qvel[ctl.dadr]))
+        mujoco.mj_objectVelocity(m, d, mujoco.mjtObj.mjOBJ_BODY, frame, velocity, 0)
+        bike_speeds.append(float(np.linalg.norm(velocity[3:5])))
         ctl.ctrl_step(targets)
         tilts.append(ctl.policy.tilt_change_deg())
         actions.append(ctl.policy.last_action.detach().cpu().numpy().copy())
@@ -291,12 +333,20 @@ def _rehearse(ctl, bike, seconds, offset, push, seed, bike_held, start_offsets, 
     split["hands"] = 1.0 - split["saddle"] - split["feet"]
     acts = np.array(actions)
     jumps = np.linalg.norm(np.diff(acts, axis=0), axis=1) if len(acts) > 1 else np.zeros(1)
+    settled = bike_speeds[int((command_start_s + 2.0) / ctl.cfg.policy_dt) :]
+    speeds = np.array(joint_speeds)
+    fastest = int(speeds.max(0).argmax()) if len(speeds) else 0
     return {
+        "max_joint_speed": float(speeds.max()) if len(speeds) else float("nan"),
+        "fastest_joint": ctl.cfg.robot.joint_names[fastest],
+        "command_mps": float(commands[-1]) if commands else 0.0,
+        "bike_speed_mps": float(np.mean(settled)) if settled else float("nan"),
+        "forward_distance_m": float(d.xpos[frame, 0] - start_xy[0]),
+        "bike_distance_m": float(np.linalg.norm(d.xpos[frame, :2] - start_xy)),
         "bike": bike,
         "task": ctl.policy.task_name,
         "stopped": ctl.policy.stop_reason,
         "held_s": len(tilts) * ctl.cfg.policy_dt,
-        "forward_distance_m": float(d.xpos[frame, 0]) - start_x,
         "split": split,
         "max_tilt_change_deg": float(np.max(tilts)) if tilts else float("nan"),
         "max_torque_ratio": ctl.torque_ratio,
@@ -310,8 +360,18 @@ def main() -> None:
     ap.add_argument(
         "--task", default="laai_sit_hold", choices=["laai_sit_hold", *POLICY_TASKS, PUSH_TASK]
     )
-    ap.add_argument("--policy", default=None, help="override the task's default TorchScript policy")
-    ap.add_argument("--forward-speed", type=float, default=0.0, help="push task command in m/s")
+    ap.add_argument(
+        "--policy",
+        default=None,
+        help="TorchScript policy (sit defaults to its newest run, no-step-symmetry to seed 42)",
+    )
+    ap.add_argument(
+        "--speed",
+        "--forward-speed",
+        type=float,
+        default=0.0,
+        help="forward command in m/s, at A for no-step-symmetry and 1 s after A for other push tasks",
+    )
     ap.add_argument("--bike", default="puky_bike")
     ap.add_argument("--seconds", type=float, default=6.0, help="how long the task runs")
     ap.add_argument("--offset", type=float, default=0.1, help="start posture error per joint, rad")
@@ -343,7 +403,7 @@ def main() -> None:
         policy=args.policy,
         bike_held=args.bike_held,
         start_offsets=start,
-        forward_speed=args.forward_speed,
+        speed=args.speed,
     )
     s = result["split"]
     held = "held by the helper" if args.bike_held else "released"
@@ -353,14 +413,18 @@ def main() -> None:
         f"  largest trunk tilt from the seated orientation: {result['max_tilt_change_deg']:.1f} deg"
     )
     print(f"  largest joint torque: {result['max_torque_ratio']:.0%} of its limit")
-    if result["task"] == PUSH_TASK:
-        print(
-            f"  commanded {args.forward_speed:g} m/s; bike advanced {result['forward_distance_m']:.2f} m"
-        )
-    if result["task"] in ("laai_sit", PUSH_TASK):
+    print(f"  fastest joint: {result['max_joint_speed']:.1f} rad/s ({result['fastest_joint']})")
+    if result["task"] in ("laai_sit", "laai_push", PUSH_TASK):
         print(
             f"  policy actions: max |action| {result['max_action']:.2f}, "
             f"mean jump per step {result['mean_action_jump']:.3f}"
+        )
+    if result["task"] == PUSH_TASK:
+        print(f"  commanded {args.speed:g} m/s; bike advanced {result['forward_distance_m']:.2f} m")
+    elif result["task"] == "laai_push":
+        print(
+            f"  command {result['command_mps']:.2f} m/s: bike speed {result['bike_speed_mps']:.2f} "
+            f"m/s (from 2 s after the command), {result['bike_distance_m']:.2f} m travelled"
         )
     print(f"  safety stop: {result['stopped'] or 'none'}")
     if args.task == PUSH_TASK and result["stopped"]:

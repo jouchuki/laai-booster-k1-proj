@@ -209,7 +209,13 @@ def joystick_env_cfg(play: bool = False, *, shaped: bool = False) -> ManagerBase
         }
     )
     cfg.rewards = rewards
-    for name in ("speed_error_m_s", "bike_distance_m", "lateral_deviation_m", "heading_error_deg"):
+    for name in (
+        "speed_error_m_s",
+        "turn_rate_error_rad_s",
+        "bike_distance_m",
+        "lateral_deviation_m",
+        "heading_error_deg",
+    ):
         cfg.metrics.pop(name)
     cfg.metrics["path_error_m"] = MetricsTermCfg(func=path_error)
     return cfg
