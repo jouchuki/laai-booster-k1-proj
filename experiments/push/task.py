@@ -551,6 +551,13 @@ def commanded_heading_error_deg(env) -> torch.Tensor:
     return torch.rad2deg(CommandedHeading.of(env).error(env).abs())
 
 
+def foot_xy(env) -> torch.Tensor:
+    """Horizontal world position of each foot site (left, right), shape (envs, 2, 2), m."""
+    robot = env.scene["robot"]
+    ids, _ = robot.find_sites(FOOT_SITES)
+    return robot.data.site_pos_w[:, ids, :2]
+
+
 def foot_slip_speed(env) -> torch.Tensor:
     """Mean horizontal speed of the feet that are on the floor (m/s)."""
     robot = env.scene["robot"]
