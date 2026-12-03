@@ -791,6 +791,62 @@ The steering task:
 uv run --group train python scripts/sweep_push.py submit groups --task LAAI-K1-Push-Puky-Steer --local --only simple --seeds 1 --iterations 2
 ```
 
+## Robot test: the push policy
+
+`laai_push` runs an exported push policy around the seated pose with a forward speed from the
+remote's stick (full stick 0.3 m/s; below 0.15 m/s it sits still). Everything else is
+`laai_sit`: same placement, people, X and A, safety stops and damping. Setup and rehearsal
+results: [experiments/push/README.md](../experiments/push/README.md#robot-task). Replace
+`POLICY.pt` with the exported policy, for example
+`experiments/push/runs/no-step-symmetry/s42/policy.pt`.
+
+### Linux and macOS: export a push checkpoint
+
+```bash
+uv run --group train python -m experiments.push.export --checkpoint CHECKPOINT.pt --out POLICY.pt --device cpu
+```
+
+### Linux and macOS: rehearse it in simulation on the bike
+
+Sitting still, then pushing at 0.2 m/s with the bike released:
+
+```bash
+uv run --group sim python experiments/sit/check_hold.py --task laai_push_ankle_kd15 --policy POLICY.pt --seconds 10
+```
+
+```bash
+uv run --group sim python experiments/sit/check_hold.py --task laai_push_ankle_kd15 --policy POLICY.pt --speed 0.2 --seconds 10
+```
+
+### Linux and macOS host: copy to the robot
+
+```bash
+bash robot/setup_robot.sh ROBOT_IP push POLICY.pt
+```
+
+### Robot (Linux): dry run with the robot placed on the bike, then the policy
+
+The dry run at zero speed, then with a 0.2 m/s command (no motor moves in either):
+
+```bash
+cd ~/booster_deploy && source .venv/bin/activate
+source /opt/booster/BoosterRos2Interface/install/setup.bash
+python3 scripts/dry_run.py --task laai_push --seconds 10 | tee logs/dry_run_report_$(date +%Y%m%d_%H%M%S).txt
+```
+
+```bash
+python3 scripts/dry_run.py --task laai_push --vx 0.2 --seconds 10 | tee logs/dry_run_report_$(date +%Y%m%d_%H%M%S).txt
+```
+
+```bash
+python3 scripts/deploy.py --task laai_push_ankle_kd15
+```
+
+X slides to the seated pose, then `r` (A) within a few seconds starts the policy with the stick
+at rest: it sits. Push the stick forward a little past half (0.15 m/s) with the bike held, then
+let the bike roll with a person walking beside it. Let go of the stick to sit still; Ctrl+C stops
+into damping (limp) mode. Never add `--exit-mode walking`.
+
 ## Compare the trained free-bike policies locally
 
 The completed comparison is archived in `experiments/sit_free/runs/`: both runs include
