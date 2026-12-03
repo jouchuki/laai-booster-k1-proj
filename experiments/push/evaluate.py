@@ -22,11 +22,13 @@ EVAL_SECONDS = 10.0
 WARMUP_S = 2.0
 
 
-def _make_env(device, num_envs, seed):
+def _make_env(device, num_envs, seed, env_cfg=None):
     # Import here to avoid a cycle during task registration.
     from experiments.push.task import push_env_cfg
 
-    cfg = push_env_cfg()  # the scene, sensors and terminations are the same for both tasks
+    # The scene, sensors and terminations are the same for every push task; `env_cfg` is for
+    # a task whose command differs (the lift button's flag, experiments/push/david.py).
+    cfg = (env_cfg or push_env_cfg)()
     cfg.scene.num_envs = num_envs
     cfg.seed = seed
     cfg.episode_length_s = EVAL_SECONDS
@@ -38,12 +40,24 @@ def _make_env(device, num_envs, seed):
 
 
 @torch.inference_mode()
-def _run(env, policy, device, num_envs, seed, speed, turn=0.0):
+def _run(env, policy, device, num_envs, seed, speed, turn=0.0, lift=None):
     """One episode per world at one commanded speed and turn rate; `policy` None means zero
-    actions."""
+    actions. `lift` (start, seconds) presses the lift button once, in a task that has it."""
     from experiments.push import task as push
 
-    command = env.command_manager.get_term(push.COMMAND).cfg
+    lift_term = env.command_manager.get_term(push.COMMAND)
+    command = lift_term.cfg
+    if hasattr(command, "lift_rate"):
+        command.lift_rate = 0.0  # no random lifts: only the press below
+    if lift is not None:
+        from experiments.push import david
+
+        lift_steps = [round(t / env.step_dt) for t in (lift[0], lift[0] + lift[1])]
+        after_step = lift_steps[1] + round(david.EVAL_AFTER_LIFT_S / env.step_dt)
+        lift_totals = {
+            name: torch.zeros(num_envs, device=device)
+            for name in ("steps", "feet_off", "clearance", "after_steps", "after_error")
+        }
     command.rel_standing_envs = 0.0
     command.ranges.lin_vel_x = (speed, speed)
     command.ranges.ang_vel_z = (turn, turn)
@@ -85,6 +99,8 @@ def _run(env, policy, device, num_envs, seed, speed, turn=0.0):
     torque_max = torch.zeros(num_envs, device=device)
     warmup_steps = round(WARMUP_S / env.step_dt)
     for step in range(env.max_episode_length):
+        if lift is not None and step == lift_steps[0]:
+            lift_term.start_lift(lift[1])
         actions = zero if policy is None else policy(TensorDict(obs, batch_size=[num_envs]))
         obs, _, terminated, truncated, _ = env.step(actions)
         finished = ~complete & (terminated | truncated)
@@ -121,6 +137,15 @@ def _run(env, policy, device, num_envs, seed, speed, turn=0.0):
             # After the warm-up: settling into the saddle at the start briefly hits a limit.
             peak = torch.maximum(torque_max, push.torque_ratio_max(env))
             torque_max = torch.where(live, peak, torque_max)
+        if lift is not None:
+            on = live.float()
+            if lift_steps[0] <= step < lift_steps[1]:
+                lift_totals["steps"] += on
+                lift_totals["feet_off"] += on * push.both_feet_off(env)
+                lift_totals["clearance"] += on * david.foot_height(env).min(-1).values
+            elif step >= after_step:
+                lift_totals["after_steps"] += on
+                lift_totals["after_error"] += on * push.speed_error(env)
         distance = torch.where(live, push.bike_distance(env), distance)
         lateral = torch.where(live, push.lateral_deviation(env), lateral)
         heading = torch.where(live, push.heading_error_deg(env), heading)
@@ -144,6 +169,23 @@ def _run(env, policy, device, num_envs, seed, speed, turn=0.0):
     def on_line(value):
         return float(value.mean()) if straight else None
 
+    lift_row = {}
+    if lift is not None:
+
+        def lift_mean(name, steps):  # over the worlds still riding at that point
+            counted = lift_totals[steps] > 0
+            if not counted.any():
+                return None
+            return float((lift_totals[name][counted] / lift_totals[steps][counted]).mean())
+
+        height = lift_mean("clearance", "steps")
+        lift_row = {
+            "lift_start_s": lift[0],
+            "lift_seconds": lift[1],
+            "lift_feet_off_share": lift_mean("feet_off", "steps"),
+            "lift_lower_foot_height_cm": None if height is None else 100.0 * height,
+            "speed_error_after_lift_mps": lift_mean("after_error", "after_steps"),
+        }
     return {
         "command_mps": speed,
         "command_yaw_rate_rad_s": turn,
@@ -175,26 +217,43 @@ def _run(env, policy, device, num_envs, seed, speed, turn=0.0):
         "step_air_asymmetry": step_mean["air"],
         "step_force_asymmetry": step_mean["force"],
         "step_phase_asymmetry": step_mean["phase"],
+        **lift_row,
     }
 
 
-def evaluate_policy(policy, device, *, speeds=EVAL_SPEEDS_MPS, turns=(), num_envs=32, seed=12345):
-    """Results per commanded speed (straight), then per (speed, turn rate) in `turns`, for
-    `policy` and for zero actions."""
+def evaluate_policy(
+    policy,
+    device,
+    *,
+    speeds=EVAL_SPEEDS_MPS,
+    turns=(),
+    lifts=(),
+    env_cfg=None,
+    num_envs=32,
+    seed=12345,
+):
+    """Results per commanded speed (straight), then per (speed, turn rate) in `turns`, then per
+    speed in `lifts` (straight, with one press of the lift button), for `policy` and for zero
+    actions. `env_cfg` builds the task's environment configuration when its command differs
+    from the push tasks' (experiments/push/david.py)."""
     from experiments.push.task import MAX_CURVATURE
 
-    cases = [(v, 0.0) for v in speeds] + [(v, w) for v, w in turns]
-    for v, w in cases:
+    cases = [(v, 0.0, None) for v in speeds] + [(v, w, None) for v, w in turns]
+    if lifts:
+        from experiments.push.david import EVAL_LIFT_SECONDS, EVAL_LIFT_START_S
+
+        cases += [(v, 0.0, (EVAL_LIFT_START_S, EVAL_LIFT_SECONDS)) for v in lifts]
+    for v, w, _ in cases:
         if abs(w) > MAX_CURVATURE * abs(v) + 1e-9:
             raise ValueError(f"turn rate {w} rad/s at {v} m/s is tighter than the task's cap")
-    env = _make_env(device, num_envs, seed)
+    env = _make_env(device, num_envs, seed, env_cfg)
     try:
         return {
             "seed": seed,
             "episodes_per_speed": num_envs,
             "episode_seconds": EVAL_SECONDS,
-            "policy": [_run(env, policy, device, num_envs, seed, v, w) for v, w in cases],
-            "zero_action": [_run(env, None, device, num_envs, seed, v, w) for v, w in cases],
+            "policy": [_run(env, policy, device, num_envs, seed, *case) for case in cases],
+            "zero_action": [_run(env, None, device, num_envs, seed, *case) for case in cases],
         }
     finally:
         env.close()

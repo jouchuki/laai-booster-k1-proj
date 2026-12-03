@@ -23,6 +23,7 @@ Mirror, in how PPO uses its samples; a seventh (Steer) also commands a turn rate
 | File | What |
 |---|---|
 | `task.py` | All seven mjlab tasks |
+| `david.py` | Three more tasks: higher speeds and the lift button (David-8-Terms-Fast, David-8-Terms-Lift-Button, David-Shaped-Fast-Lift-Button) |
 | `symmetry.py` | Left-right mirror of the observations and actions (Simple-Mirror) |
 | `evaluate.py` | The final test, identical for all tasks |
 | `runner.py` | Runs that test at the last checkpoint and logs it (with the turning cases for Steer) |
@@ -155,6 +156,43 @@ The symmetry term compares whole steps, not instantaneous states, because one fo
 harder at a given moment is often the correct balancing move. Mirroring the samples in PPO
 (rsl_rl's `symmetry` extension) is the other way to encourage this; Simple-Mirror tests it
 on the simple rewards.
+
+**David-8-Terms-Fast, David-8-Terms-Lift-Button, David-Shaped-Fast-Lift-Button** (`david.py`, 2026-12-03; untested in training)
+go faster, and two of them have a lift button: one press takes both feet off the floor for a
+set time, after which the robot pushes on.
+
+| Task | Rewards | Commanded speeds (m/s) | Button |
+|---|---|---|---|
+| `LAAI-K1-Push-Puky-David-8-Terms-Fast` | 8 terms | 0.15-0.6, to 1.0 at iteration 1000, to 1.5 at 2000 | no |
+| `LAAI-K1-Push-Puky-David-8-Terms-Lift-Button` | The same 8 | 0.15-0.6, to 1.0 at iteration 1000 | yes |
+| `LAAI-K1-Push-Puky-David-Shaped-Fast-Lift-Button` | The Shaped task's 15, two of them changed | As David-8-Terms-Fast | yes |
+
+All three train for 4,000 iterations. The two changed terms, in all three tasks:
+
+| Term | Weight | Change |
+|---|---|---|
+| `track_bike_speed` | +2.0 | The tolerance is 20% of the command (at least 0.15 m/s), on the speed averaged over about 1 s, so pushing off and coasting is not punished. While the button is on, the bike coasts and the term pays for lifted feet instead: the lower foot's sole height over 5 cm (at most 1), and 0 while a foot touches the floor |
+| `both_feet_off` | -1.0 | In full up to a 0.6 m/s command, fading to nothing at 1.0 m/s (at riding speed both feet are off the floor between pushes), and off while the button is on |
+
+The 8 terms are the simple ones with these two changes, plus the Shaped task's `posture` and:
+
+| Term | Weight | What it targets |
+|---|---|---|
+| `effort` | -0.5 | Sum of (torque / limit)^2 over all motors, the arm motors counted 4 times: motor heat grows with the torque squared, and the arms got hot on the robot. It stands in for `torque_near_limit` and `arm_effort` |
+
+The button is a 0/1 flag in the command's sideways-speed value, which is otherwise always
+zero, so the actor keeps its 690 inputs. In training the flag comes on at random (about a
+quarter of the time, for 0.5-2 s) while the commanded speed is at least 0.5 m/s; below that a
+press does nothing, because a bike that slow cannot be balanced with the feet up. A lift also
+ends when the command drops below 0.5 m/s. When watching (`scripts/play.py`, native viewer), L
+presses the button for 2 s. The 0.5 m/s, the fade speeds and the effort weights are starting
+values, not measured.
+
+Their final evaluation uses each task's own speeds (0, 0.4, 0.8, 1.2, 1.5 m/s; David-8-Terms-Lift-Button: 0,
+0.4, 0.8, 1.0) and adds rows with one press at 5 s for 2 s (tags such as `1mps_lift`):
+`lift_feet_off_share` and `lift_lower_foot_height_cm` during the press, and
+`speed_error_after_lift_mps` from 1 s after it. The left-right mirror of `symmetry.py` does not
+know the flag, so these tasks do not combine with mirrored training yet.
 
 Not used in any task: `alive`, `joint_acc_l2`, `joint_torques_l2`, `bike_tilt_rate` (they
 added little in the free-bike runs) and a swing-foot clearance term (mjlab's needs a terrain

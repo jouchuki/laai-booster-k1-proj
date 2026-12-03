@@ -7,22 +7,27 @@ from experiments.sit_free.runner import PolicyInitRunner
 
 
 def row_tag(row: dict) -> str:
-    """'0.2mps' for a straight row, '0.2mps_+0.1radps' for a turning one."""
+    """'0.2mps' for a straight row, '0.2mps_+0.1radps' for a turning one, '1mps_lift' for one
+    with a press of the lift button."""
     turn = row.get("command_yaw_rate_rad_s", 0.0)
-    return f"{row['command_mps']:g}mps" + (f"_{turn:+g}radps" if turn else "")
+    tag = f"{row['command_mps']:g}mps" + (f"_{turn:+g}radps" if turn else "")
+    return tag + ("_lift" if row.get("lift_seconds") else "")
 
 
 class PushRunner(PolicyInitRunner):
     turns = False  # the straight tasks: speeds only
 
-    def final_evaluation(self, path) -> None:
+    def evaluate(self, policy) -> dict:
         from experiments.push.evaluate import EVAL_TURNS, evaluate_policy
 
+        return evaluate_policy(policy, self.device, turns=EVAL_TURNS if self.turns else ())
+
+    def final_evaluation(self, path) -> None:
         policy = self.alg.get_policy()
         was_training = policy.training
         policy.eval()
         try:
-            report = evaluate_policy(policy, self.device, turns=EVAL_TURNS if self.turns else ())
+            report = self.evaluate(policy)
         finally:
             policy.train(was_training)
         file = Path(path).parent / "evaluation.json"

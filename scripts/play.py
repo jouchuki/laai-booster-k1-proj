@@ -13,7 +13,9 @@ Linux and macOS (headless help; ordinary Python on both platforms):
 
 For tasks with a velocity command, Up/Down arrows in the native viewer set the forward speed
 command (printed in the terminal); the browser viewer (--viewer viser) has sliders instead.
-Pass --forward-speed MPS to hold a fixed command for the entire playback.
+Pass --forward-speed MPS to hold a fixed command for the entire playback. In a task with the
+lift button (experiments/push/david.py), L in the native viewer presses it: both feet come off
+the floor for 2 s, if the speed command is at least 0.5 m/s.
 
 See docs/commands.md for CPU playback and the browser viewer alternative.
 """
@@ -66,11 +68,15 @@ _compute = UniformVelocityCommand.compute
 def _compute_with_keyboard(self, dt, env_ids=None):
     if self not in _velocity_terms:
         _velocity_terms.append(self)
-    _compute(self, dt, env_ids)
     speed = _forward_speed if _forward_speed is not None else _keyboard["speed"]
+    if hasattr(self, "held_speed"):  # the lift button is allowed by the held speed
+        self.held_speed = speed
+    _compute(self, dt, env_ids)
     if speed is not None:
         self.vel_command_b[:, 0] = speed
         self.vel_command_b[:, 1:] = 0.0
+        if hasattr(self, "write_lift_flag"):  # the lift button's flag lives in this command
+            self.write_lift_flag()
 
 
 UniformVelocityCommand.compute = _compute_with_keyboard
@@ -98,12 +104,27 @@ def _speed_key(key: int) -> None:
     print(f"[keyboard] forward speed command: {_keyboard['speed']:.2f} m/s", flush=True)
 
 
+def _lift_key(key: int) -> None:
+    from mjlab.viewer.native.keys import KEY_L
+
+    terms = [term for term in _velocity_terms if hasattr(term, "start_lift")]
+    if key != KEY_L or not terms:
+        return
+    for term in terms:
+        term.start_lift()
+    lifting = any(bool((term.lift_left > 0.0).any()) for term in terms)
+    print(
+        f"[keyboard] lift: {'feet up' if lifting else 'ignored, speed command too low'}", flush=True
+    )
+
+
 _native_init = NativeMujocoViewer.__init__
 
 
 def _native_init_with_keys(self, *args, key_callback=None, **kwargs):
     def callback(key: int) -> None:
         _speed_key(key)
+        _lift_key(key)
         if key_callback is not None:
             key_callback(key)
 

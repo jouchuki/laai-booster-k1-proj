@@ -738,6 +738,19 @@ The steering task (forward speed and turn rate; its evaluation adds turning case
 sbatch --job-name=push-steer cluster/train.slurm LAAI-K1-Push-Puky-Steer --agent.run-name steer-run1
 ```
 
+David's tasks (higher speeds, and a button that lifts both feet; 4,000 iterations each). A
+smoke job first, because their final evaluation has extra rows:
+
+```bash
+sbatch --job-name=push-david-smoke --time=00:30:00 cluster/train.slurm LAAI-K1-Push-Puky-David-Shaped-Fast-Lift-Button --agent.max-iterations 3 --agent.run-name smoke
+```
+
+```bash
+sbatch --job-name=push-david-8-terms-fast cluster/train.slurm LAAI-K1-Push-Puky-David-8-Terms-Fast --agent.run-name david-8-terms-fast-run1
+sbatch --job-name=push-david-8-terms-lift-button cluster/train.slurm LAAI-K1-Push-Puky-David-8-Terms-Lift-Button --agent.run-name david-8-terms-lift-button-run1
+sbatch --job-name=push-david-shaped-fast-lift-button cluster/train.slurm LAAI-K1-Push-Puky-David-Shaped-Fast-Lift-Button --agent.run-name david-shaped-fast-lift-button-run1
+```
+
 ### Linux and macOS: CPU smoke run
 
 ```bash
