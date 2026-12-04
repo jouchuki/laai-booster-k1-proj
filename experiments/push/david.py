@@ -31,7 +31,7 @@ Two more build on the Shaped Lift-Hold task, each changing one thing:
 
   * LAAI-K1-Push-Puky-David-Shaped-Up-To-2-5mps-Lift-Tucked-Pose: the lift pays for a set leg
     pose (knees up, feet tucked under the body) instead of for raised, still legs.
-  * LAAI-K1-Push-Puky-David-Shaped-Up-To-2-5mps-Lift-Hold-Rolling-Start: half of the moving
+  * LAAI-K1-Push-Puky-David-Shaped-Up-To-2-5mps-Lift-Rolling-Start: half of the moving
     episodes start already rolling at the commanded speed, for more practice at speed.
 
 mjlab's velocity terms (feet_air_time, feet_slip, variable_posture) read the command's first two
@@ -61,7 +61,7 @@ SHAPED_LIFT_TASK_ID = "LAAI-K1-Push-Puky-David-Shaped-Fast-Lift-Button"
 FAST_2_5_TASK_ID = "LAAI-K1-Push-Puky-David-8-Terms-Up-To-2-5mps"
 SHAPED_HOLD_TASK_ID = "LAAI-K1-Push-Puky-David-Shaped-Up-To-2-5mps-Lift-Hold"
 SHAPED_POSE_TASK_ID = "LAAI-K1-Push-Puky-David-Shaped-Up-To-2-5mps-Lift-Tucked-Pose"
-SHAPED_ROLLING_TASK_ID = "LAAI-K1-Push-Puky-David-Shaped-Up-To-2-5mps-Lift-Hold-Rolling-Start"
+SHAPED_ROLLING_TASK_ID = "LAAI-K1-Push-Puky-David-Shaped-Up-To-2-5mps-Lift-Rolling-Start"
 ELENA_HOLD_TASK_ID = "LAAI-K1-Push-Puky-David-Elena-18-Terms-Up-To-2-5mps-Lift-Hold"
 MAX_ITERATIONS = 4000  # 1,000 more than the other push tasks: more speed stages
 
@@ -546,6 +546,11 @@ def _runner(name: str) -> type[PushRunner]:
 
 
 RUNNERS = {name: _runner(name) for name in VARIANTS}
+
+# The cluster job tags its Weights & Biases run with the task ID, and W&B refuses tags of more
+# than 64 characters: the job then fails before training starts.
+for _variant in VARIANTS.values():
+    assert len(_variant.task_id) <= 64, f"task ID too long for a W&B tag: {_variant.task_id}"
 
 for _name, _variant in VARIANTS.items():
     register_mjlab_task(

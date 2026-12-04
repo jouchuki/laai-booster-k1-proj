@@ -150,6 +150,11 @@ def test_lift_pose_is_met_at_the_tucked_pose_only():
         env.close()
 
 
+def test_task_ids_fit_in_a_wandb_tag():
+    # The cluster job tags its W&B run with the task ID; W&B allows at most 64 characters.
+    assert all(len(variant.task_id) <= 64 for variant in david.VARIANTS.values())
+
+
 def test_the_other_push_tasks_are_unchanged():
     cfg = push.push_env_cfg()
     assert cfg.commands[push.COMMAND].ranges.lin_vel_x == push.SPEED_STAGES[0]["lin_vel_x"]

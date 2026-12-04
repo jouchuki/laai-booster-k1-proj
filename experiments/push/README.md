@@ -241,7 +241,7 @@ evaluation):
 | Task | Change |
 |---|---|
 | `LAAI-K1-Push-Puky-David-Shaped-Up-To-2-5mps-Lift-Tucked-Pose` | The lift pays for a set leg pose instead of for raised, still legs: knees up and feet tucked under the body (hips 0.6 rad more flexed than seated, knees 0.9 rad more bent, ankles -0.2 rad; by kinematics the soles are 12 cm up and within 6 deg of level). exp(-mean((joint error / 0.2 rad)^2)) over the 12 leg joints, times no foot on the floor, times the bike rolling as above |
-| `LAAI-K1-Push-Puky-David-Shaped-Up-To-2-5mps-Lift-Hold-Rolling-Start` | Half of the moving episodes start at the commanded speed (robot, bike and wheels), so the higher speeds and lifting at them get more practice. Watching and the evaluation always start from rest |
+| `LAAI-K1-Push-Puky-David-Shaped-Up-To-2-5mps-Lift-Rolling-Start` | Half of the moving episodes start at the commanded speed (robot, bike and wheels), so the higher speeds and lifting at them get more practice. Watching and the evaluation always start from rest |
 
 Whether the K1 can push the bike to 2.5 m/s is not known: nothing above 1.5 m/s has been
 trained. Their evaluation runs 15 s episodes, measured after the first 5 s, with the button held

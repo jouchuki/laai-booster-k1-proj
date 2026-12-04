@@ -758,7 +758,7 @@ sbatch --job-name=push-david-8-terms-2-5mps cluster/train.slurm LAAI-K1-Push-Puk
 sbatch --job-name=push-david-shaped-lift-hold cluster/train.slurm LAAI-K1-Push-Puky-David-Shaped-Up-To-2-5mps-Lift-Hold --agent.run-name david-shaped-up-to-2-5mps-lift-hold-run1
 sbatch --job-name=push-david-elena-lift-hold cluster/train.slurm LAAI-K1-Push-Puky-David-Elena-18-Terms-Up-To-2-5mps-Lift-Hold --agent.run-name david-elena-18-terms-up-to-2-5mps-lift-hold-run1
 sbatch --job-name=push-david-shaped-lift-pose cluster/train.slurm LAAI-K1-Push-Puky-David-Shaped-Up-To-2-5mps-Lift-Tucked-Pose --agent.run-name david-shaped-up-to-2-5mps-lift-tucked-pose-run1
-sbatch --job-name=push-david-shaped-rolling cluster/train.slurm LAAI-K1-Push-Puky-David-Shaped-Up-To-2-5mps-Lift-Hold-Rolling-Start --agent.run-name david-shaped-up-to-2-5mps-lift-hold-rolling-start-run1
+sbatch --job-name=push-david-shaped-rolling cluster/train.slurm LAAI-K1-Push-Puky-David-Shaped-Up-To-2-5mps-Lift-Rolling-Start --agent.run-name david-shaped-up-to-2-5mps-lift-rolling-start-run1
 ```
 
 ### Linux and macOS: CPU smoke run
