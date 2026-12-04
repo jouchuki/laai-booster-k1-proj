@@ -1,0 +1,56 @@
+DRY RUN of task 'laai_sit': reading sensors only, NO motor commands are sent.
+Logging 10 s at 50 Hz. Ctrl+C to stop early.
+
+t=  1.0s  tilt=18.2deg  max|joint vel|= 0.03  max|action|=0.97  avg jump=0.01  watchdog stops=0
+
+[SAFETY] left_shoulder_roll_joint more than 0.3 rad from its target for 1.0 s -> stopping (robot enters the exit mode, damping).
+  saved the last 1.5 s to /home/booster/booster_deploy/logs/stop_20261203_211933_472.npz
+t=  2.0s  tilt=17.9deg  max|joint vel|= 0.02  max|action|=0.98  avg jump=0.01  watchdog stops=1
+t=  3.0s  tilt=18.7deg  max|joint vel|= 0.02  max|action|=1.00  avg jump=0.01  watchdog stops=1
+t=  4.0s  tilt=18.7deg  max|joint vel|= 0.03  max|action|=0.97  avg jump=0.00  watchdog stops=1
+t=  5.0s  tilt=18.9deg  max|joint vel|= 0.02  max|action|=0.97  avg jump=0.01  watchdog stops=1
+t=  6.0s  tilt=19.2deg  max|joint vel|= 0.03  max|action|=0.95  avg jump=0.01  watchdog stops=1
+t=  7.1s  tilt=19.3deg  max|joint vel|= 0.03  max|action|=1.01  avg jump=0.01  watchdog stops=1
+t=  8.1s  tilt=19.6deg  max|joint vel|= 0.05  max|action|=0.99  avg jump=0.01  watchdog stops=1
+t=  9.1s  tilt=19.8deg  max|joint vel|= 0.02  max|action|=0.98  avg jump=0.01  watchdog stops=1
+t= 10.0s  tilt=19.5deg  max|joint vel|= 0.01  max|action|=0.98  avg jump=0.01  watchdog stops=1
+
+================ DRY RUN REPORT ================
+Task laai_sit, 500 policy steps over 10.0 s, command (0.0, 0.0, 0.0), source ros
+
+Communication and timing
+  [OK  ] /low_state rate 492 Hz
+  [OK  ] motors per message [22] (task expects 22)
+  [WARN] policy loop 20.0 ms average (target 20), max 79.1 ms, 1.0% of steps more than 5 ms late
+  [OK  ] sensor data age at each step: median 0.6 ms, max 11.5 ms
+  [WARN] policy inference 10.60 ms median, 22.87 ms 99th percentile
+
+IMU
+  [WARN] gravity in body frame [0.323, -0.033, -0.946] (upright robot: about [0, 0, -1]); tilt 18.9 deg average, 19.8 max
+  [OK  ] gyro mean [0.001, 0.002, 0.001] rad/s, noise std [0.018, 0.01, 0.01]
+           simulation reference: mean about 0 when the robot stands still
+
+Joints (robot order)
+  [OK  ] largest offsets from the policy's default pose: left_shoulder_roll_joint -0.47, right_ankle_pitch_joint -0.30, left_ankle_pitch_joint -0.27, left_hip_pitch_joint +0.25, right_shoulder_roll_joint +0.24
+           simulation reference: elbow pitch +0.45/+0.37, elbow yaw -0.24/+0.23, knees about -0.18 (Booster's policy holds the arms differently). WARN above 0.3 rad on a leg or 0.7 rad on an arm: wrong joint order or sign, or the robot is not standing
+  [OK  ] joint velocity noise: max std 0.03 rad/s at right_ankle_roll_joint, median 0.01
+           simulation reference: 0.0 without noise, 0.5 with --noise; training added up to +-1.5 rad/s
+  [OK  ] peak joint speed 0.43 rad/s (watchdog limit 4)
+
+Policy outputs (open loop: the robot does not follow them)
+  [OK  ] first second: max |action| 0.99, mean 0.27
+           simulation reference: max 1.04-1.12, mean 0.20-0.21 (WARN above 1.6)
+  [OK  ] whole run: max |action| 1.03, mean 0.30
+           simulation reference: max 1.04-1.12, mean 0.20 (WARN above 1.6)
+  [OK  ] action jump per step: median 0.01, max 0.36; 0.2 s average max 0.11 (watchdog limit 0.8)
+           simulation reference: median 0.00-0.10, 0.2 s average max 0.13-0.18
+  [OK  ] would-be torque in the first second (kp x (target - position)): highest 11.7 Nm at left_shoulder_roll_joint, 84% of its training effort limit
+           simulation reference: 11 Nm at left elbow pitch (about 80%): the arm offset of Booster's policy; the 0.5 s handover blend spreads this out on the robot
+
+Watchdog
+  [FAIL] watchdog would have stopped the policy 1 time(s), first at step 76 (1.5 s); see the [SAFETY] line above
+
+Result: 11 OK, 3 WARN, 1 FAIL
+Do NOT run the policy on the motors until the FAIL items are understood.
+
+Full log: logs/dry_run_laai_sit_ros_20261203_211942.npz

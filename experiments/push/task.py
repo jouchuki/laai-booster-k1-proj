@@ -80,6 +80,20 @@ COMMAND = "twist"  # the walk task's command name, so mjlab's velocity terms wor
 SADDLE_SHIFT_X = 0.02  # m, forward or back
 SADDLE_SHIFT_Z = 0.015  # m, higher or lower
 
+# --- Rolling resistance randomization (per episode) --------------------------------------------
+# The model's wheels spin almost freely (damping 0.002), so the policies learned to push a bike
+# that rolls 1.5-3x faster than commanded; on the real Puky (tyres, bearings, floor) they barely
+# moved it. Each episode gives both wheels the same friction loss, from free to about a carpet:
+# 0.6 Nm per wheel is 5.5 N at the 0.11 m wheel radius, 11 N in all, a rolling-resistance
+# coefficient of about 0.05 for robot plus bike. In rehearsal 0.5 Nm halves the distance pushed.
+WHEEL_FRICTION_NM = (0.0, 0.6)
+
+# --- Arm stiffness randomization (per world) ---------------------------------------------------
+# sit/task.py scales every motor's stiffness by 0.85-1.15. The robot task laai_push_soft_arms
+# runs the arms at half stiffness (the left arm overheated on 2026-12-03), so the arms' range
+# reaches down to that; their damping keeps sit's 0.6-1.6 (soft arms: x0.71).
+ARM_KP_RANGE = (0.5, 1.15)
+
 # --- The speed command -------------------------------------------------------------------------
 STANDING_SHARE = 0.2  # share of commands that are zero: sit still
 # Non-zero commands start at 0.15 m/s: below that, standing still already earns much of the
@@ -587,6 +601,13 @@ def commanded_heading_error_deg(env) -> torch.Tensor:
     return torch.rad2deg(CommandedHeading.of(env).error(env).abs())
 
 
+def foot_xy(env) -> torch.Tensor:
+    """Horizontal world position of each foot site (left, right), shape (envs, 2, 2), m."""
+    robot = env.scene["robot"]
+    ids, _ = robot.find_sites(FOOT_SITES)
+    return robot.data.site_pos_w[:, ids, :2]
+
+
 def foot_slip_speed(env) -> torch.Tensor:
     """Mean horizontal speed of the feet that are on the floor (m/s)."""
     robot = env.scene["robot"]
@@ -892,6 +913,30 @@ def push_env_cfg(
                 "operation": "add",
                 "shared_random": True,
                 "asset_cfg": SceneEntityCfg("bike", geom_names=(r"saddle_surface_\d+",)),
+            },
+        )
+        # Arm stiffness down to half (laai_push_soft_arms). Runs after sit's "pd_gains", which
+        # it overrides for the arms (both scale the default gains).
+        if "pd_gains" in cfg.events:
+            arm_gains = cfg.events["pd_gains"].params
+            cfg.events["arm_pd_gains"] = EventTermCfg(
+                mode="startup",
+                func=dr.pd_gains,
+                params={
+                    **arm_gains,
+                    "kp_range": ARM_KP_RANGE,
+                    "asset_cfg": SceneEntityCfg("robot", actuator_names=sit.ARM_JOINTS),
+                },
+            )
+        # One rolling resistance for both wheels, new in every episode.
+        cfg.events["wheel_friction"] = EventTermCfg(
+            mode="reset",
+            func=dr.joint_friction,
+            params={
+                "ranges": WHEEL_FRICTION_NM,
+                "operation": "abs",
+                "shared_random": True,
+                "asset_cfg": SceneEntityCfg("bike", joint_names=("front_wheel", "rear_wheel")),
             },
         )
     control_dt = cfg.decimation * cfg.sim.mujoco.timestep

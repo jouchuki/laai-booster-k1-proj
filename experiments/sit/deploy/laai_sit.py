@@ -79,6 +79,7 @@ ANKLE_JOINTS = (
     "right_ankle_roll_joint",
 )
 ANKLE_KD = 1.5  # laai_sit_ankle_kd15 (k1_walk: 1.0), as laai_walk_ankle_kd15
+ARM_WORDS = ("shoulder", "elbow")  # the eight arm joints (some names carry an "aa" prefix)
 LOG_SECONDS = 5.0  # history saved when the task stops
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
@@ -122,6 +123,7 @@ class SeatedSafety:
     __init__, `_reset_safety` from reset() and `_check_safety` once per step."""
 
     task_name = ""
+    max_joint_vel = MAX_JOINT_VEL  # rad/s; a task whose joints move more sets its own
 
     def _init_safety(self, controller) -> None:
         self._dt = controller.cfg.policy_dt
@@ -136,6 +138,16 @@ class SeatedSafety:
         self._handover_steps = max(1, round(HANDOVER_S / self._dt))
         self._torque_steps = max(1, round(TORQUE_SECONDS / self._dt))
         self._tracking_steps = max(1, round(TRACKING_SECONDS / self._dt))
+        # Softer arms sit further from their targets under the same load: their tracking stop
+        # widens by the same factor, so it still trips at the same holding torque.
+        arm_scale = getattr(controller.cfg, "arm_stiffness_scale", 1.0)
+        self._tracking_limit = torch.tensor(
+            [
+                MAX_TRACKING_ERROR / (arm_scale if any(w in n for w in ARM_WORDS) else 1.0)
+                for n in self.robot.cfg.joint_names
+            ],
+            device=self.device,
+        )
         self._history = deque(maxlen=max(1, round(LOG_SECONDS / self._dt)))
         self._reset_safety()
 
@@ -249,9 +261,11 @@ class SeatedSafety:
             )
 
         speed = d.joint_vel.abs()
-        if float(speed.max()) > MAX_JOINT_VEL:
+        if float(speed.max()) > self.max_joint_vel:
             j = int(speed.argmax())
-            self._trip(f"joint speed {float(speed[j]):.1f} rad/s at {names[j]} > {MAX_JOINT_VEL}")
+            self._trip(
+                f"joint speed {float(speed[j]):.1f} rad/s at {names[j]} > {self.max_joint_vel}"
+            )
 
         limit = self.robot.effort_limit.to(self.device)
         over = (self.pd_torque(targets).abs() > TORQUE_FRACTION * limit).cpu()
@@ -265,14 +279,15 @@ class SeatedSafety:
                 "(fighting the clips or the bike?)"
             )
 
-        off = ((targets - d.joint_pos.to(self.device)).abs() > MAX_TRACKING_ERROR).cpu()
+        off = ((targets - d.joint_pos.to(self.device)).abs() > self._tracking_limit).cpu()
         self._off_target = torch.where(
             off, self._off_target + 1, torch.zeros_like(self._off_target)
         )
         if int(self._off_target.max()) >= self._tracking_steps:
             j = int(self._off_target.argmax())
             self._trip(
-                f"{names[j]} more than {MAX_TRACKING_ERROR} rad from its target for {TRACKING_SECONDS} s"
+                f"{names[j]} more than {float(self._tracking_limit[j]):.2f} rad from its target "
+                f"for {TRACKING_SECONDS} s"
             )
 
 
@@ -312,6 +327,7 @@ class SitPolicy(SeatedSafety, LocomotionPolicy):
     walk task's shake watchdog."""
 
     task_name = "laai_sit"
+    experiment = "sit"
 
     def __init__(self, cfg, controller):
         # One CPU thread: faster on the robot (see laai_walk.py).
@@ -322,8 +338,8 @@ class SitPolicy(SeatedSafety, LocomotionPolicy):
             path = os.path.join(_HERE, path)
         if not os.path.isfile(path):
             raise FileNotFoundError(
-                f"No sit policy at {path}. Export one with experiments/sit/export.py, keep it as "
-                "experiments/sit/runs/runN/policy.pt and install it with robot/install.sh sit."
+                f"No {self.task_name} policy at {path}. Install the exported policy with "
+                f"robot/install.sh {self.experiment}."
             )
         super().__init__(cfg, controller)  # LocomotionPolicy: loads the model
         self._prev_action = None
@@ -418,6 +434,10 @@ class LaaiSitTaskCfg(K1WalkControllerCfg):
     bike: str = BIKE
     policy_file: str = POLICY_FILE  # relative to this file's folder, or absolute
     ankle_kd: float | None = None  # damping of the four ankle joints (None: k1_walk's 1.0)
+    # Arm stiffness as a share of k1_walk's; the arm damping scales by its square root, which
+    # keeps the arms' damping ratio. Below 1, a hand held off its modelled place on the bar
+    # costs less constant torque (motor heat), and the arms follow the policy more loosely.
+    arm_stiffness_scale: float = 1.0
 
     def __post_init__(self):
         super().__post_init__()
@@ -427,6 +447,13 @@ class LaaiSitTaskCfg(K1WalkControllerCfg):
             for name in ANKLE_JOINTS:
                 kd[self.robot.joint_names.index(name)] = self.ankle_kd
             self.robot = self.robot.replace(joint_damping=kd)
+        if self.arm_stiffness_scale != 1.0:
+            kp, kd = list(self.robot.joint_stiffness), list(self.robot.joint_damping)
+            for i, name in enumerate(self.robot.joint_names):
+                if any(word in name for word in ARM_WORDS):
+                    kp[i] *= self.arm_stiffness_scale
+                    kd[i] *= self.arm_stiffness_scale**0.5
+            self.robot = self.robot.replace(joint_stiffness=kp, joint_damping=kd)
         self.robot = _seated_robot(self.robot, self.bike)  # X uses the same gains
         self.vel_command = None  # the policy always sees a zero velocity command
         self.booster = BoosterRobotControllerCfg(exit_mode="damping")

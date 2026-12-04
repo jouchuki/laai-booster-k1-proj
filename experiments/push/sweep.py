@@ -226,10 +226,17 @@ def judge(report: dict) -> dict:
         values = [r[key] for r in rows if r.get(key) is not None]
         return fn(values) if values else None
 
+    def mean(key, rows=moving):
+        values = [r[key] for r in rows if r.get(key) is not None]
+        return sum(values) / len(values) if values else None
+
     return {
         "passed": not failures,
         "failures": failures,
         "quality": quality,
+        # Not gated: how the gait looks. None in reports from before step length was measured.
+        "step_length_m": mean("step_length_m"),
+        "steps_per_second": mean("steps_per_second"),
         "worst_torque_above_90": worst("torque_above_90_share"),
         "worst_both_feet_off": worst("both_feet_off_share"),
         "worst_bike_collision": worst("bike_collision_share"),
@@ -272,6 +279,9 @@ def collect(manifest: dict, log_root: Path) -> list[dict]:
         row["complete"] = row["done"] == len(row["runs"])
         row["passes_all_seeds"] = row["complete"] and row["passed"] == row["done"]
         row["quality"] = sum(r["quality"] for r in done) / len(done) if done else None
+        for key in ("step_length_m", "steps_per_second"):
+            values = [r[key] for r in done if r.get(key) is not None]
+            row[key] = sum(values) / len(values) if values else None
         row["failures"] = sorted({f for r in done for f in r["failures"]})
         rows.append(row)
     rows.sort(
@@ -290,18 +300,24 @@ def results_markdown(rows: list[dict], sweep: str) -> str:
         "",
         (
             "Ranked: passing on every seed first, then fewest active terms, then speed "
-            "(and turn-rate) tracking (1 = perfect)."
+            "(and turn-rate) tracking (1 = perfect). Step: a foot's mean travel from lift-off "
+            "to touchdown, and steps per second, over the moving cases (not ranked)."
         ),
         "",
-        "| Rank | Config | Terms | Passed | Quality | Failures |",
-        "|---:|---|---:|---|---:|---|",
+        "| Rank | Config | Terms | Passed | Quality | Step (m) | Steps/s | Failures |",
+        "|---:|---|---:|---|---:|---:|---:|---|",
     ]
+
+    def fmt(value, spec):
+        return format(value, spec) if value is not None else "-"
+
     for i, r in enumerate(rows, 1):
-        quality = f"{r['quality']:.2f}" if r["quality"] is not None else "-"
         passed = f"{r['passed']}/{len(r['runs'])}" + ("" if r["complete"] else " (incomplete)")
         failures = "; ".join(r["failures"][:3]) + (" ..." if len(r["failures"]) > 3 else "")
         lines.append(
-            f"| {i} | {r['config']} | {r['n_terms']} | {passed} | {quality} | {failures} |"
+            f"| {i} | {r['config']} | {r['n_terms']} | {passed} | {fmt(r['quality'], '.2f')} | "
+            f"{fmt(r.get('step_length_m'), '.3f')} | {fmt(r.get('steps_per_second'), '.2f')} | "
+            f"{failures} |"
         )
     best = next((r for r in rows if r["passes_all_seeds"]), None)
     lines += ["", "Simplest passing set: " + (" + ".join(best["terms"]) if best else "none yet")]

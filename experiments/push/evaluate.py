@@ -22,6 +22,39 @@ EVAL_SECONDS = 10.0
 WARMUP_S = 2.0
 
 
+class StepLengths:
+    """A foot's horizontal travel from lift-off to its next touchdown (m), per step.
+
+    A foot that slides along the floor without lifting takes no step, and a touchdown without
+    a lift-off seen first (a foot in the air at the start) is not counted.
+    """
+
+    def __init__(self, down: torch.Tensor, xy: torch.Tensor):
+        self.was_down = down.clone()  # (envs, feet)
+        self.lift_xy = xy.clone()  # (envs, feet, 2)
+        self.lifted = torch.zeros_like(self.was_down)
+        self.total = torch.zeros(down.shape[0], device=down.device)
+        self.count = torch.zeros_like(self.total)
+
+    def update(self, down: torch.Tensor, xy: torch.Tensor, counted: torch.Tensor) -> None:
+        """`counted` (envs, bool): whether this world's steps that land now are counted."""
+        lift_off = self.was_down & ~down
+        self.lift_xy = torch.where(lift_off.unsqueeze(-1), xy, self.lift_xy)
+        self.lifted |= lift_off
+        landed = down & ~self.was_down & self.lifted
+        self.lifted &= ~landed
+        length = (xy - self.lift_xy).norm(dim=-1)
+        on = counted.float()
+        self.total += on * (landed * length).sum(-1)
+        self.count += on * landed.sum(-1)
+        self.was_down = down.clone()
+
+    def mean(self) -> float | None:
+        """Over all steps of all worlds; None when no foot completed a step."""
+        n = float(self.count.sum())
+        return float(self.total.sum()) / n if n else None
+
+
 def _make_env(device, num_envs, seed, env_cfg=None, seconds=EVAL_SECONDS):
     # Import here to avoid a cycle during task registration.
     from experiments.push.task import push_env_cfg
@@ -75,6 +108,7 @@ def _run(env, policy, device, num_envs, seed, speed, turn=0.0, lift=None, warmup
     complete = torch.zeros(num_envs, dtype=torch.bool, device=device)
     success = torch.zeros_like(complete)
     was_down = push._feet_down(env)
+    step_lengths = StepLengths(was_down, push.foot_xy(env))
     measured = torch.zeros(num_envs, device=device)  # steps counted after the warm-up
     totals = {
         name: torch.zeros(num_envs, device=device)
@@ -122,6 +156,7 @@ def _run(env, policy, device, num_envs, seed, speed, turn=0.0, lift=None, warmup
         # A world that just finished has been reset: its state belongs to a new episode.
         live = ~complete
         down = push._feet_down(env)
+        step_lengths.update(down, push.foot_xy(env), live & (step >= warmup_steps))
         if step >= warmup_steps:
             on = live.float()
             measured += on
@@ -226,6 +261,7 @@ def _run(env, policy, device, num_envs, seed, speed, turn=0.0, lift=None, warmup
         "left_foot_down_share": mean["left_foot_down"],
         "right_foot_down_share": mean["right_foot_down"],
         "foot_imbalance": float(imbalance.mean()),
+        "step_length_m": step_lengths.mean(),  # None when no foot stepped
         "action_change": mean["action_change"],
         "torque_ratio_max": float(torque_max.max()),
         "torque_above_90_share": mean["torque_above_90"],

@@ -13,8 +13,8 @@ from mjlab.envs import ManagerBasedRlEnv
 from mjlab.scene import Scene
 from mjlab.tasks.registry import load_rl_cfg, load_runner_cls
 
-from experiments.push import task as push
 from experiments.push import symmetry
+from experiments.push import task as push
 from experiments.push.runner import MIRROR_CFG, PushMirrorRunner, PushRunner
 
 
@@ -70,6 +70,7 @@ def test_tasks_differ_only_in_their_rewards():
         assert load_runner_cls(task_id) is PushRunner
     watching = push.push_env_cfg(play=True)
     assert not watching.curriculum and "saddle_position" not in watching.events
+    assert "wheel_friction" not in watching.events
 
 
 def test_steer_task_swaps_the_line_for_the_turn_rate():
@@ -98,6 +99,49 @@ def test_steer_task_swaps_the_line_for_the_turn_rate():
     assert load_rl_cfg(push.STEER_TASK_ID).experiment_name == "laai_push"
 
 
+def test_wheel_friction_is_one_value_per_episode_for_both_wheels():
+    cfg = push.push_env_cfg(shaped=True)
+    cfg.scene.num_envs = 64
+    cfg.seed = 3
+    cfg.events.pop("push_robot")
+    env = ManagerBasedRlEnv(cfg, device="cpu")
+    try:
+        env.reset()
+        model = env.sim.mj_model
+        wheels = ("bike/front_wheel", "bike/rear_wheel")
+        dofs = [model.jnt_dofadr[model.joint(w).id] for w in wheels]
+        friction = env.sim.model.dof_frictionloss[:, dofs]
+        low, high = push.WHEEL_FRICTION_NM
+        assert torch.equal(friction[:, 0], friction[:, 1])  # same for both wheels
+        assert (friction >= low).all() and (friction <= high).all()
+        assert friction[:, 0].std() > 0.1 * (high - low)  # differs between episodes
+    finally:
+        env.close()
+
+
+def test_arm_stiffness_reaches_down_to_soft_arms_and_legs_keep_their_range():
+    cfg = push.push_env_cfg(shaped=True)
+    cfg.scene.num_envs = 128
+    cfg.seed = 4
+    cfg.events.pop("push_robot")
+    env = ManagerBasedRlEnv(cfg, device="cpu")
+    try:
+        model = env.sim.mj_model
+        names = [model.actuator(i).name for i in range(model.nu)]
+        arms = [i for i, n in enumerate(names) if "shoulder" in n or "elbow" in n]
+        legs = [i for i, n in enumerate(names) if "knee" in n or "hip" in n or "ankle" in n]
+        assert len(arms) == 8 and len(legs) == 12
+        default = env.sim.get_default_field("actuator_gainprm")[:, 0]
+        scale = env.sim.model.actuator_gainprm[:, :, 0] / default
+        low, high = push.ARM_KP_RANGE
+        arm, leg = scale[:, arms], scale[:, legs]
+        assert arm.min() >= low - 1e-4 and arm.max() <= high + 1e-4
+        assert arm.min() < 0.6, "some worlds train with arms near half stiffness"
+        assert leg.min() >= 0.85 - 1e-4 and leg.max() <= 1.15 + 1e-4, "sit's range"
+    finally:
+        env.close()
+
+
 def test_command_is_forward_speed_only():
     command = push.push_env_cfg().commands[push.COMMAND]
     assert command.ranges.lin_vel_x == push.SPEED_STAGES[0]["lin_vel_x"]
@@ -112,6 +156,7 @@ def env():
     cfg.seed = 42
     cfg.events.pop("push_robot")
     cfg.events.pop("saddle_position")
+    cfg.events.pop("wheel_friction")
     env = ManagerBasedRlEnv(cfg, device="cpu")
     yield env
     env.close()
@@ -322,6 +367,39 @@ def test_evaluation_reports_each_speed_for_policy_and_zero_actions():
     # Seated still, both feet stay down.
     assert still["left_foot_down_share"] == still["right_foot_down_share"] == 1.0
     assert still["foot_imbalance"] == 0.0
+    assert still["step_length_m"] is None and moving["step_length_m"] is None, "no steps"
+
+
+def test_step_length_is_the_travel_in_the_air_from_lift_off_to_touchdown():
+    from experiments.push.evaluate import StepLengths
+
+    def feet(left, right):
+        return torch.tensor([[left, right]])
+
+    def xy(left_x, right_x):
+        return torch.tensor([[[left_x, 0.1], [right_x, -0.1]]])
+
+    yes = torch.tensor([True])
+    # Right foot in the air at the start: its first touchdown has no lift-off, so no step.
+    tracker = StepLengths(feet(True, False), xy(0.0, 0.0))
+    tracker.update(feet(True, True), xy(0.0, 0.05), yes)
+    assert tracker.mean() is None
+    # The left foot slides 0.1 m along the floor: no step either.
+    tracker.update(feet(True, True), xy(0.1, 0.05), yes)
+    assert tracker.mean() is None
+    # It lifts at x = 0.1 and lands at x = 0.4: a 0.3 m step.
+    tracker.update(feet(False, True), xy(0.1, 0.05), yes)
+    tracker.update(feet(False, True), xy(0.3, 0.05), yes)
+    tracker.update(feet(True, True), xy(0.4, 0.05), yes)
+    assert tracker.mean() == pytest.approx(0.3)
+    # The right foot steps 0.1 m, but outside the counted time: the mean stays 0.3 m.
+    tracker.update(feet(True, False), xy(0.4, 0.05), yes)
+    tracker.update(feet(True, True), xy(0.4, 0.15), torch.tensor([False]))
+    assert tracker.mean() == pytest.approx(0.3)
+    # Counted, it makes the mean (0.3 + 0.1) / 2.
+    tracker.update(feet(True, False), xy(0.4, 0.15), yes)
+    tracker.update(feet(True, True), xy(0.4, 0.25), yes)
+    assert tracker.mean() == pytest.approx(0.2)
 
 
 @pytest.fixture(scope="module")
@@ -331,6 +409,7 @@ def steer_env():
     cfg.seed = 5
     cfg.events.pop("push_robot")
     cfg.events.pop("saddle_position")
+    cfg.events.pop("wheel_friction")
     cfg.commands[push.COMMAND].ranges.ang_vel_z = (-1.0, 1.0)  # wider than the cap allows
     env = ManagerBasedRlEnv(cfg, device="cpu")
     yield env
@@ -389,6 +468,7 @@ def form_env():
     cfg.seed = 7
     cfg.events.pop("push_robot")
     cfg.events.pop("saddle_position")
+    cfg.events.pop("wheel_friction")
     env = ManagerBasedRlEnv(cfg, device="cpu")
     yield env
     env.close()

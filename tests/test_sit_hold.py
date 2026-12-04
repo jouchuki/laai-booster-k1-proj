@@ -164,3 +164,26 @@ def test_ankle_kd15_task_only_raises_the_ankle_damping(task, tmp_path):
 def test_sit_task_without_a_policy_file_says_how_to_install_one(task, tmp_path):
     with pytest.raises(FileNotFoundError, match="robot/install.sh sit"):
         check_hold.make_controller(task, "puky_bike", "laai_sit", tmp_path / "missing.pt")
+
+
+def test_push_sweep_actor_uses_the_seated_controller_and_forward_commands(task):
+    ctl = check_hold.make_controller(task, "puky_bike", check_hold.PUSH_TASK)
+    assert ctl.policy.task_name == check_hold.PUSH_TASK
+    assert ctl.cfg.robot.prepare_mode == "standing"
+    assert ctl.cfg.booster.exit_mode == "damping"
+    assert ctl.cfg.robot.prepare_state.joint_pos == ctl.cfg.robot.default_joint_pos
+    command = ctl.vel_command
+    assert (command.scale_vx(1), command.scale_vx(-1)) == (0.2, 0)
+    assert (command.vy_max, command.vyaw_max) == (0, 0)
+    ctl.update_state()
+    ctl.start()
+    assert ctl.policy.compute_observation()[6:9].tolist() == [0, 0, 0]
+    command.lin_vel_x = command.scale_vx(1)
+    assert ctl.policy.compute_observation()[6:9].tolist() == pytest.approx([0.2, 0, 0])
+
+
+def test_bundled_push_actor_moves_the_free_bike_without_a_watchdog_stop(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    result = check_hold.rehearse(task_name=check_hold.PUSH_TASK, seconds=4.0, forward_speed=0.2)
+    assert result["stopped"] is None
+    assert result["forward_distance_m"] > 0.3

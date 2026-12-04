@@ -8,6 +8,7 @@ that don't need them, such as experiments/push/sweep.py, still import.
 from importlib.util import find_spec
 
 if find_spec("mjlab") and find_spec("torch"):
+    from experiments.joystick import task as joystick_task  # noqa: F401
     from experiments.push import david as push_david  # noqa: F401
     from experiments.push import task as push_task  # noqa: F401
     from experiments.sit import task as sit_task  # noqa: F401

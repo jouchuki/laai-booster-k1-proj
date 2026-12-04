@@ -191,6 +191,30 @@ def test_collect_ranks_passing_configs_by_fewest_terms(tmp_path):
     assert not unfinished["complete"] and unfinished["done"] == 1
     text = sweep.results_markdown(ranked, "sw")
     assert "Simplest passing set: " + " + ".join(sweep.SETS["simple"]) in text
+    # Reports from before step length was measured show "-" instead of a number.
+    assert ranked[0]["step_length_m"] is None and "| - | - |" in text
+
+
+def test_step_length_is_averaged_over_moving_rows_and_seeds(tmp_path):
+    def rows(step):
+        return [
+            _row(0.0, step_length_m=None, steps_per_second=0.0),
+            _row(0.2, step_length_m=step, steps_per_second=1.0),
+            _row(0.4, step_length_m=step + 0.1, steps_per_second=2.0),
+        ]
+
+    judged = sweep.judge({"policy": rows(0.1)})
+    assert judged["passed"], "step length is reported, not gated"
+    assert judged["step_length_m"] == pytest.approx(0.15)
+    assert judged["steps_per_second"] == pytest.approx(1.5)
+    runs = []
+    for seed, step in enumerate((0.1, 0.3)):
+        name = f"sw-long-s{seed}"
+        runs.append({"config": "long", "seed": seed, "run_name": name, "terms": ["failure"]})
+        _write_run(tmp_path, name, rows(step))
+    (row,) = sweep.collect({"runs": runs}, tmp_path)
+    assert row["step_length_m"] == pytest.approx(0.25)
+    assert "| 0.250 | 1.50 |" in sweep.results_markdown([row], "sw")
 
 
 def test_submit_builds_one_sbatch_job_per_run():

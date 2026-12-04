@@ -11,6 +11,8 @@
 #   bash robot/install.sh walk                                        # policy of the newest run
 #   bash robot/install.sh walk experiments/walk/runs/run1/policy.pt   # a specific policy
 #   bash robot/install.sh sit                                         # sit tasks, poses, newest sit policy if any
+#   bash robot/install.sh push                                        # bundled no-step-symmetry task and launcher
+#   bash robot/install.sh push experiments/push/runs/<run>/policy.pt  # push tasks (+ sit's file), a push policy
 set -euo pipefail
 
 EXPERIMENT="${1:?Usage: bash robot/install.sh <experiment> [policy.pt]}"
@@ -51,18 +53,37 @@ if [ -z "$POLICY" ] && compgen -G "$EXP_DIR/runs/run*" > /dev/null; then
   exit 1
 fi
 
+# Task files: the experiment's own, plus those it builds on (push reuses laai_sit.py's classes).
+DEPLOY_FILES=("$EXP_DIR"/deploy/*.py)
+if [ "$EXPERIMENT" = push ]; then
+  DEPLOY_FILES+=("$REPO_ROOT"/experiments/sit/deploy/*.py)
+  SWEEP_POLICY="$EXP_DIR/runs/no-step_symmetry-s42/policy.pt"
+  if [ ! -f "$SWEEP_POLICY" ]; then
+    echo "Bundled no-step-symmetry policy missing: $SWEEP_POLICY" >&2
+    exit 1
+  fi
+fi
+
 mkdir -p "$K1_DIR/models/seated_poses"
-cp "$EXP_DIR"/deploy/*.py "$K1_DIR/"
+if [ "$EXPERIMENT" = push ]; then
+  cp "$SWEEP_POLICY" "$K1_DIR/models/laai_push_no_step_symmetry.pt"
+  cp "$EXP_DIR/deploy/run_push_no_step_symmetry.sh" "$DEPLOY_DIR/scripts/"
+fi
+cp "${DEPLOY_FILES[@]}" "$K1_DIR/"
 cp "$REPO_ROOT"/models/k1_on_bike/*.json "$K1_DIR/models/seated_poses/"
 if [ -n "$POLICY" ]; then cp "$POLICY" "$K1_DIR/models/laai_${EXPERIMENT}.pt"; fi
 cp "$REPO_ROOT/robot/dry_run.py" "$DEPLOY_DIR/scripts/dry_run.py"
 
 echo "Installed experiment '$EXPERIMENT' into $DEPLOY_DIR:"
-for f in "$EXP_DIR"/deploy/*.py; do echo "  tasks/locomotion/robots/k1/$(basename "$f")"; done
+for f in "${DEPLOY_FILES[@]}"; do echo "  tasks/locomotion/robots/k1/$(basename "$f")"; done
 for f in "$REPO_ROOT"/models/k1_on_bike/*.json; do echo "  tasks/locomotion/robots/k1/models/seated_poses/$(basename "$f")"; done
 if [ -n "$POLICY" ]; then
   echo "  tasks/locomotion/robots/k1/models/laai_${EXPERIMENT}.pt  <- $POLICY"
-else
+elif [ "$EXPERIMENT" != push ]; then
   echo "  (no policy: experiment '$EXPERIMENT' has no trained runs)"
+fi
+if [ "$EXPERIMENT" = push ]; then
+  echo "  tasks/locomotion/robots/k1/models/laai_push_no_step_symmetry.pt  <- $SWEEP_POLICY"
+  echo "  scripts/run_push_no_step_symmetry.sh"
 fi
 echo "  scripts/dry_run.py"
