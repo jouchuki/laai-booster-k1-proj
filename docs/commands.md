@@ -782,28 +782,28 @@ uv run --no-sync --group train python scripts/sweep_push.py submit groups --task
 Why and how: [experiments/push/README.md](../experiments/push/README.md#gliding-and-the-figure-8).
 Both batches train a Glide task (5,000 iterations, speeds up to 1.5 m/s, the torque stop) from
 the deployed no-step-symmetry actor and leave `step_symmetry` out, as it did. Each tries the
-glide threshold at 0.8 and 1.0 m/s, with and without the `glide` reward (4 configs x 2 seeds = 8
-GPU jobs each). They are independent, so submit them together. From the repository root on the
+glide threshold at 0.8 and 1.0 m/s, with and without the `glide` reward (4 configs x 1 seed = 4
+GPU jobs each; rerun the winner with a second seed before relying on it). They are independent, so submit them together. From the repository root on the
 login node, check each with `--test-only` first.
 
 Batch A, the straight line:
 
 ```bash
-uv run --no-sync --group train python scripts/sweep_push.py submit glide --task LAAI-K1-Push-Puky-Glide --base all-step_symmetry --seeds 2 --init-policy-from experiments/push/runs/no-step-symmetry/s42/model_2999.pt --test-only
+uv run --no-sync --group train python scripts/sweep_push.py submit glide --task LAAI-K1-Push-Puky-Glide --base all-step_symmetry --seeds 1 --init-policy-from experiments/push/runs/no-step-symmetry/s42/model_2999.pt --test-only
 ```
 
 ```bash
-uv run --no-sync --group train python scripts/sweep_push.py submit glide --task LAAI-K1-Push-Puky-Glide --base all-step_symmetry --seeds 2 --init-policy-from experiments/push/runs/no-step-symmetry/s42/model_2999.pt
+uv run --no-sync --group train python scripts/sweep_push.py submit glide --task LAAI-K1-Push-Puky-Glide --base all-step_symmetry --seeds 1 --init-policy-from experiments/push/runs/no-step-symmetry/s42/model_2999.pt
 ```
 
 Batch B, turning as well (its evaluation also rides the figure 8):
 
 ```bash
-uv run --no-sync --group train python scripts/sweep_push.py submit glide --task LAAI-K1-Push-Puky-Steer-Glide --base all-step_symmetry --seeds 2 --init-policy-from experiments/push/runs/no-step-symmetry/s42/model_2999.pt --test-only
+uv run --no-sync --group train python scripts/sweep_push.py submit glide --task LAAI-K1-Push-Puky-Steer-Glide --base all-step_symmetry --seeds 1 --init-policy-from experiments/push/runs/no-step-symmetry/s42/model_2999.pt --test-only
 ```
 
 ```bash
-uv run --no-sync --group train python scripts/sweep_push.py submit glide --task LAAI-K1-Push-Puky-Steer-Glide --base all-step_symmetry --seeds 2 --init-policy-from experiments/push/runs/no-step-symmetry/s42/model_2999.pt
+uv run --no-sync --group train python scripts/sweep_push.py submit glide --task LAAI-K1-Push-Puky-Steer-Glide --base all-step_symmetry --seeds 1 --init-policy-from experiments/push/runs/no-step-symmetry/s42/model_2999.pt
 ```
 
 Rank each when its jobs finish (the folder is printed at submission):
