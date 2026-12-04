@@ -31,12 +31,15 @@ from pathlib import Path
 
 FORM_TASK_ID = "LAAI-K1-Push-Puky-Form"  # as experiments/push/task.py (no mjlab import here)
 STEER_TASK_ID = "LAAI-K1-Push-Puky-Steer"
+GLIDE_TASK_ID = "LAAI-K1-Push-Puky-Glide"
+STEER_GLIDE_TASK_ID = "LAAI-K1-Push-Puky-Steer-Glide"
+GLIDE = "glide"  # the Glide tasks' reward for both feet up at speed
 TURN = "track_bike_turn_rate"  # the Steer task's turn-rate tracking
 # The task itself: never switched off.
 CORE = ("track_bike_speed", TURN, "failure")
 TASK = ("on_line", "saddle_load", "action_rate_l2")  # the rest of the Simple task
 GROUPS = {
-    "gait": ("feet_air_time", "foot_slip", "both_feet_off", "feet_on_floor"),
+    "gait": ("feet_air_time", "foot_slip", "both_feet_off", "feet_on_floor", GLIDE),
     "posture": ("posture", "trunk_orientation"),
     "balance": ("bike_upright",),
     "motors": ("arm_effort", "action_acc_l2", "torque_near_limit"),
@@ -51,9 +54,16 @@ SETS = {
 }
 ALL_TERMS = SETS["all"]
 TASK_TERMS = {
-    FORM_TASK_ID: tuple(t for t in ALL_TERMS if t != TURN),
-    STEER_TASK_ID: tuple(t for t in ALL_TERMS if t != "on_line"),
+    FORM_TASK_ID: tuple(t for t in ALL_TERMS if t not in (TURN, GLIDE)),
+    STEER_TASK_ID: tuple(t for t in ALL_TERMS if t not in ("on_line", GLIDE)),
+    GLIDE_TASK_ID: tuple(t for t in ALL_TERMS if t != TURN),
+    STEER_GLIDE_TASK_ID: tuple(t for t in ALL_TERMS if t != "on_line"),
 }
+GLIDE_TASKS = (GLIDE_TASK_ID, STEER_GLIDE_TASK_ID)
+# The glide stage: thresholds (m/s of bike speed) at which both feet may leave the floor.
+GLIDE_SPEEDS = (0.8, 1.0)
+# Terms that take the threshold (their command-line names), as experiments/push/task.py.
+GLIDE_THRESHOLD_TERMS = ("both-feet-off", "feet-air-time", GLIDE)
 
 # Pass/fail on the evaluation's policy rows. Moving rows are those with a non-zero command.
 GATES = {
@@ -63,7 +73,10 @@ GATES = {
     "lateral_deviation_max": 0.3,  # m from the line (straight rows)
     "turn_rate_error_ratio_max": 0.3,  # turning: mean yaw rate within 30% of the command
     "torque_above_90_max": 0.02,  # share of time: the robot stops at 90% for 0.5 s
-    "both_feet_off_max": 0.1,  # share of time: no hopping
+    "both_feet_off_max": 0.1,  # share of time: no hopping (Glide tasks: below the threshold)
+    # The figure 8 (Steer tasks): ridden to the end, close to the path.
+    "figure_eight_finished_min": 0.9,  # share of worlds that ride the whole 8 without a fall
+    "figure_eight_cross_track_max": 0.5,  # m, mean distance from the path
     "bike_collision_max": 0.05,  # share of time touching the bike outside the saddle
 }
 
@@ -74,6 +87,7 @@ class Config:
 
     name: str
     scales: dict[str, float] = field(default_factory=dict)
+    glide_speed: float | None = None  # Glide tasks: overrides the threshold (m/s)
 
     @property
     def terms(self) -> tuple[str, ...]:
@@ -140,6 +154,22 @@ def stage_terms(base: str, task: str = FORM_TASK_ID) -> list[Config]:
     return configs
 
 
+def stage_glide(base: str, task: str = GLIDE_TASK_ID) -> list[Config]:
+    """Glide tasks: each threshold in GLIDE_SPEEDS, with and without the glide reward (the
+    threshold then only lifts the both-feet-off penalty)."""
+    if task not in GLIDE_TASKS:
+        raise ValueError(f"the glide stage needs a Glide task ({', '.join(GLIDE_TASKS)})")
+    terms = parse_set(base, task)
+    if GLIDE not in terms:
+        terms = (*terms, GLIDE)
+    no_reward = [t for t in terms if t != GLIDE]
+    configs = []
+    for v in GLIDE_SPEEDS:
+        configs.append(Config(f"glide{v:g}", {t: 1.0 for t in terms}, v))
+        configs.append(Config(f"glide{v:g}-no-reward", {t: 1.0 for t in no_reward}, v))
+    return configs
+
+
 def stage_weights(base: str, task: str = FORM_TASK_ID, factors=(0.5, 2.0)) -> list[Config]:
     terms = parse_set(base, task)
     configs = [_config("base", terms)]
@@ -151,7 +181,12 @@ def stage_weights(base: str, task: str = FORM_TASK_ID, factors=(0.5, 2.0)) -> li
     return configs
 
 
-STAGES = {"groups": stage_groups, "terms": stage_terms, "weights": stage_weights}
+STAGES = {
+    "groups": stage_groups,
+    "terms": stage_terms,
+    "weights": stage_weights,
+    "glide": stage_glide,
+}
 
 
 def make_stage(stage: str, base: str = "all", task: str = FORM_TASK_ID) -> list[Config]:
@@ -175,6 +210,11 @@ def overrides(config: Config, defaults: dict[str, float]) -> list[str]:
         weight = defaults[term] * config.scales.get(term, 0.0) + 0.0  # + 0.0: no "-0"
         if weight != defaults[term]:
             args += [f"--env.rewards.{term.replace('_', '-')}.weight", f"{weight:g}"]
+    if config.glide_speed is not None:
+        if GLIDE not in task_terms:
+            raise ValueError("a glide threshold needs a Glide task")
+        for term in GLIDE_THRESHOLD_TERMS:  # one threshold for all three terms
+            args += [f"--env.rewards.{term}.params.min-speed", f"{config.glide_speed:g}"]
     return args
 
 
@@ -192,6 +232,7 @@ def judge(report: dict) -> dict:
     """
     rows = report["policy"]
     failures = []
+    glide_speed = report.get("glide_speed_mps")
     moving = [r for r in rows if r["command_mps"] > 0]
     for r in rows:
         v, w, case = r["command_mps"], r.get("command_yaw_rate_rad_s", 0.0), _case(r)
@@ -202,19 +243,33 @@ def judge(report: dict) -> dict:
             failures.append(f"off the line at {case} ({lateral:.2f} m)")
         if r["torque_above_90_share"] > GATES["torque_above_90_max"]:
             failures.append(f"torque limit at {case} ({r['torque_above_90_share']:.0%})")
-        if r["both_feet_off_share"] > GATES["both_feet_off_max"]:
+        gliding = glide_speed is not None and v >= glide_speed
+        if not gliding and r["both_feet_off_share"] > GATES["both_feet_off_max"]:
             failures.append(f"hops at {case} ({r['both_feet_off_share']:.0%} feet off)")
         if r.get("bike_collision_share", 0.0) > GATES["bike_collision_max"]:
             failures.append(f"hits the bike at {case} ({r['bike_collision_share']:.0%})")
         if v == 0 and abs(r["mean_speed_mps"]) > GATES["still_speed_max"]:
             failures.append(f"moves when told to sit still ({r['mean_speed_mps']:.2f} m/s)")
-        if v > 0 and r["speed_error_mps"] > GATES["speed_error_ratio_max"] * v:
-            failures.append(f"speed at {case} off by {r['speed_error_mps']:.2f} m/s")
+        # Gliding rows: push-and-glide swings the speed around the command, so the gate takes
+        # the episode's mean speed against it (the Glide tasks' reward averages over 2 s too).
+        error = abs(r["mean_speed_mps"] - v) if gliding else r["speed_error_mps"]
+        if v > 0 and error > GATES["speed_error_ratio_max"] * v:
+            failures.append(f"speed at {case} off by {error:.2f} m/s")
         if w and abs(r["mean_yaw_rate_rad_s"] - w) > GATES["turn_rate_error_ratio_max"] * abs(w):
             failures.append(f"turns at {r['mean_yaw_rate_rad_s']:+.2f} rad/s at {case}")
 
+    course = report.get("figure_eight", {}).get("policy")
+    if course:
+        if course["finished_fraction"] < GATES["figure_eight_finished_min"]:
+            failures.append(f"figure 8: {course['finished_fraction']:.0%} finish")
+        if course["cross_track_mean_m"] > GATES["figure_eight_cross_track_max"]:
+            failures.append(f"figure 8: {course['cross_track_mean_m']:.2f} m off the path")
+
     def score(r):
-        speed = 1.0 - min(1.0, r["speed_error_mps"] / r["command_mps"])
+        v = r["command_mps"]
+        gliding = glide_speed is not None and v >= glide_speed
+        error = abs(r["mean_speed_mps"] - v) if gliding else r["speed_error_mps"]
+        speed = 1.0 - min(1.0, error / v)
         w = r.get("command_yaw_rate_rad_s", 0.0)
         if not w:
             return speed
@@ -243,6 +298,10 @@ def judge(report: dict) -> dict:
         "worst_step_phase_asymmetry": worst("step_phase_asymmetry", moving),
         "worst_step_force_asymmetry": worst("step_force_asymmetry", moving),
         "worst_heading_drift_deg": worst("heading_drift_deg"),
+        # Not gated: how much it glides (Glide tasks), and the figure 8 (Steer tasks).
+        "max_glide_share": worst("glide_share", moving),
+        "figure_eight_finished": course["finished_fraction"] if course else None,
+        "figure_eight_cross_track_m": course["cross_track_mean_m"] if course else None,
     }
 
 
