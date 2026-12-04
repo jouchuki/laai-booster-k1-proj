@@ -34,6 +34,18 @@ Two more build on the Shaped Lift-Hold task, each changing one thing:
   * LAAI-K1-Push-Puky-David-Shaped-Up-To-2-5mps-Lift-Rolling-Start: half of the moving
     episodes start already rolling at the commanded speed, for more practice at speed.
 
+A third set (2026-12-04, untested in training) uses what the second set showed: every run lost
+its riding when the range went past 1.5 m/s, the product of three conditions was never learned
+(feet 2-5 cm up, legs still cycling), and starting episodes rolling kept riding at speed alive.
+
+  * LAAI-K1-Push-Puky-David-Shaped-1-5mps-Static-Lift: the Shaped terms up to 1.5 m/s, rolling
+    starts, and a lift that pays 40% for raised feet and the rest for still legs (lift_static).
+  * LAAI-K1-Push-Puky-David-Shaped-1-5mps-Static-Lift-Finetune: the same task at 0.15-1.5 m/s
+    from the first iteration, to continue from the first Shaped run's checkpoint (which rides at
+    1.5 m/s and lifts its feet 8-10 cm, legs cycling) with --agent.init-policy-from.
+
+Two more, which only glide, are in experiments/push/glide.py.
+
 mjlab's velocity terms (feet_air_time, feet_slip, variable_posture) read the command's first two
 values as a speed, so the flag adds to it. That changes nothing here: the flag is only set while
 the command is already "moving", and the posture tolerances are the same for walking and running.
@@ -62,6 +74,10 @@ FAST_2_5_TASK_ID = "LAAI-K1-Push-Puky-David-8-Terms-Up-To-2-5mps"
 SHAPED_HOLD_TASK_ID = "LAAI-K1-Push-Puky-David-Shaped-Up-To-2-5mps-Lift-Hold"
 SHAPED_POSE_TASK_ID = "LAAI-K1-Push-Puky-David-Shaped-Up-To-2-5mps-Lift-Tucked-Pose"
 SHAPED_ROLLING_TASK_ID = "LAAI-K1-Push-Puky-David-Shaped-Up-To-2-5mps-Lift-Rolling-Start"
+STATIC_LIFT_TASK_ID = "LAAI-K1-Push-Puky-David-Shaped-1-5mps-Static-Lift"
+STATIC_FINETUNE_TASK_ID = "LAAI-K1-Push-Puky-David-Shaped-1-5mps-Static-Lift-Finetune"
+RIDE_CATCH_TASK_ID = "LAAI-K1-Push-Puky-David-Shaped-1-5mps-Ride-Catch"
+ELENA_RIDE_CATCH_TASK_ID = "LAAI-K1-Push-Puky-David-Elena-18-1-5mps-Ride-Catch"
 ELENA_HOLD_TASK_ID = "LAAI-K1-Push-Puky-David-Elena-18-Terms-Up-To-2-5mps-Lift-Hold"
 MAX_ITERATIONS = 4000  # 1,000 more than the other push tasks: more speed stages
 
@@ -99,6 +115,9 @@ HOLD_LEG_SPEED = 1.0  # rad/s: leg joints (root mean square) well below this; at
 HOLD_LIFT_SECONDS = (0.5, 5.0)
 HOLD_LIFT_RATE = 0.12
 HOLD_ROLLING_SHARE = 0.5
+# Static lift (the third set): raised feet earn STATIC_BASE of the lift, still legs the rest.
+STATIC_LEG_SPEED = 0.5  # rad/s: leg joints (root mean square) at this speed leave 37% of it
+STATIC_BASE = 0.4
 # Lift-Tucked-Pose: the leg pose to hold during a lift, as changes from the seated pose (rad).
 # Knees up and feet tucked under the body: by kinematics the soles are 12 cm above the floor
 # and within 6 deg of level, 2 cm outward of the hips. The other leg joints stay as seated.
@@ -140,6 +159,8 @@ class LiftCommand(UniformVelocityCommand):
         if len(chosen) == 0:
             return
         speed = self.vel_command_b[chosen, 0]
+        if self.held_speed is not None:  # watching at a speed held from the keyboard
+            speed = torch.full_like(speed, self.held_speed)
         velocity = torch.zeros(len(chosen), 6, device=self.device)
         velocity[:, 0] = speed
         bike = self._env.scene["bike"]
@@ -148,6 +169,12 @@ class LiftCommand(UniformVelocityCommand):
         wheels = bike.find_joints(("front_wheel", "rear_wheel"))[0]
         spin = (speed / WHEEL_RADIUS).unsqueeze(-1).expand(-1, len(wheels))
         bike.write_joint_velocity_to_sim(spin, joint_ids=wheels, env_ids=chosen)
+        # Some of the rolling worlds start with the legs already in the lifted pose.
+        if self.cfg.start_pose and self.cfg.start_pose_share > 0.0:
+            posed = chosen[torch.rand(len(chosen), device=self.device) < self.cfg.start_pose_share]
+            if len(posed) > 0:
+                ids, target = leg_pose_target(self._env, self.cfg.start_pose)
+                self.robot.write_joint_position_to_sim(target[posed], joint_ids=ids, env_ids=posed)
 
     def hold_lift(self, on: bool) -> None:
         """The button held down (`on`) or let go: the lift lasts until it is let go, in every
@@ -174,6 +201,8 @@ class LiftCommand(UniformVelocityCommand):
         extras = super().reset(env_ids)
         if self.cfg.rolling_start_share > 0.0:
             self._start_rolling(env_ids)
+        if self.cfg.always_lift:
+            self.lift_left[env_ids] = float("inf")
         return extras
 
     def _update_command(self, env_ids: torch.Tensor | None = None) -> None:
@@ -198,6 +227,11 @@ class LiftCommandCfg(UniformVelocityCommandCfg):
     lift_seconds: tuple[float, float] = LIFT_SECONDS
     lift_rate: float = LIFT_RATE  # 0: lifts only through start_lift (watching, evaluation)
     rolling_start_share: float = 0.0  # of moving episodes that begin at the commanded speed
+    always_lift: bool = False  # the button is held for the whole episode (the glide tasks)
+    # Of the rolling starts, the share that begin with the legs in this pose (changes from the
+    # seated pose per leg pitch joint, as LIFT_POSE): gliding already, feet off the floor.
+    start_pose: dict | None = None
+    start_pose_share: float = 0.0
 
     def build(self, env) -> LiftCommand:
         return LiftCommand(self, env)
@@ -235,22 +269,42 @@ def lift_hold(env, clearance: float, leg_speed: float, rolling_share: float) -> 
     return lift_clearance(env, clearance) * still * rolling
 
 
+def leg_pose_target(env, pose: dict) -> tuple[torch.Tensor, torch.Tensor]:
+    """The 12 leg joints' ids and their angles in `pose` (changes from the seated pose, by part
+    of the joint name), [worlds, 12]. Cached per pose."""
+    cache = env.__dict__.setdefault("_laai_leg_pose_targets", {})
+    key = tuple(sorted(pose.items()))
+    if key not in cache:
+        robot = env.scene["robot"]
+        ids = robot.find_joints(r".*(hip|knee|ankle).*")[0]
+        target = robot.data.default_joint_pos[:, ids].clone()
+        names = [robot.joint_names[i] for i in ids]
+        for part, change in pose.items():
+            target[:, [i for i, name in enumerate(names) if part in name]] += change
+        cache[key] = (torch.tensor(ids, device=env.device), target)
+    return cache[key]
+
+
+def leg_pose_match(env, pose: dict, std: float) -> torch.Tensor:
+    """0 to 1: exp(-mean((joint error / `std`)^2)) over the 12 leg joints against `pose`."""
+    ids, target = leg_pose_target(env, pose)
+    error = env.scene["robot"].data.joint_pos[:, ids] - target
+    return torch.exp(-torch.square(error / std).mean(-1))
+
+
+def lift_static(env, clearance: float, leg_speed: float, base: float) -> torch.Tensor:
+    """0 to 1: lift_clearance (the lower foot `clearance` up, no foot on the floor) times
+    (`base` + the rest for still legs: exp(-(leg joint speed / `leg_speed`)^2)). Raised feet
+    alone already earn `base`, so the lift can be found first and the stillness after."""
+    still = torch.exp(-torch.square(push.leg_joint_speed(env) / leg_speed))
+    return lift_clearance(env, clearance) * (base + (1.0 - base) * still)
+
+
 def lift_pose(env, std: float, rolling_share: float) -> torch.Tensor:
     """0 to 1, the product of three: the leg joints at the lift pose (seated plus LIFT_POSE;
     exp(-mean((error / `std`)^2)) over the 12), no foot on the floor, and the bike rolling at
     `rolling_share` of the commanded speed or more."""
-    robot = env.scene["robot"]
-    cache = getattr(env, "_laai_lift_pose", None)
-    if cache is None:
-        ids = robot.find_joints(r".*(hip|knee|ankle).*")[0]
-        target = robot.data.default_joint_pos[:, ids].clone()
-        names = [robot.joint_names[i] for i in ids]
-        for part, change in LIFT_POSE.items():
-            target[:, [i for i, name in enumerate(names) if part in name]] += change
-        cache = env._laai_lift_pose = (torch.tensor(ids, device=env.device), target)
-    ids, target = cache
-    error = robot.data.joint_pos[:, ids] - target
-    posed = torch.exp(-torch.square(error / std).mean(-1))
+    posed = leg_pose_match(env, LIFT_POSE, std)
     clear = (~push._feet_down(env).any(-1)).float()
     wanted = (rolling_share * push.speed_command(env).abs()).clamp(min=1e-3)
     return posed * clear * (push.bike_speed(env) / wanted).clamp(0.0, 1.0)
@@ -279,12 +333,15 @@ class track_speed_or_lift:
         clearance: float,
         hold: tuple[float, float] | None = None,
         pose: tuple[float, float] | None = None,
+        static: tuple[float, float] | None = None,
     ) -> torch.Tensor:
         self.filtered += min(1.0, env.step_dt / tau) * (push.bike_speed(env) - self.filtered)
         command = push.speed_command(env)
         tolerance = (std_share * command.abs()).clamp(min=std)
         tracking = torch.exp(-torch.square((command - self.filtered) / tolerance))
-        if pose is not None:
+        if static is not None:
+            lifted = lift_static(env, clearance, *static)
+        elif pose is not None:
             lifted = lift_pose(env, *pose)
         elif hold is None:
             lifted = lift_clearance(env, clearance)
@@ -316,7 +373,9 @@ def effort(env, arm_weight: float) -> torch.Tensor:
     return (push.torque_ratio(env).square() * weights).sum(-1)
 
 
-def _speed_and_feet(hold: bool = False, pose: bool = False) -> dict[str, RewardTermCfg]:
+def _speed_and_feet(
+    hold: bool = False, pose: bool = False, static: bool = False
+) -> dict[str, RewardTermCfg]:
     """The two terms the higher speeds and the button change, in every David task. `hold`: the
     stricter lift of the second set."""
     lift = {"clearance": LIFT_CLEARANCE}
@@ -324,6 +383,8 @@ def _speed_and_feet(hold: bool = False, pose: bool = False) -> dict[str, RewardT
         lift = {"clearance": HOLD_CLEARANCE, "hold": (HOLD_LEG_SPEED, HOLD_ROLLING_SHARE)}
     if pose:
         lift = {"clearance": HOLD_CLEARANCE, "pose": (LIFT_POSE_STD, HOLD_ROLLING_SHARE)}
+    if static:
+        lift = {"clearance": HOLD_CLEARANCE, "static": (STATIC_LEG_SPEED, STATIC_BASE)}
     return {
         "track_bike_speed": RewardTermCfg(
             func=track_speed_or_lift,
@@ -368,6 +429,24 @@ def shaped_pose_rewards(control_dt: float) -> dict[str, RewardTermCfg]:
     return {**push.shaped_rewards(control_dt), **_speed_and_feet(pose=True)}
 
 
+def shaped_static_rewards(control_dt: float) -> dict[str, RewardTermCfg]:
+    """As shaped_lift_rewards, with the lift paid for raised feet and, mostly, still legs."""
+    return {**push.shaped_rewards(control_dt), **_speed_and_feet(static=True)}
+
+
+def shaped_ride_rewards(control_dt: float) -> dict[str, RewardTermCfg]:
+    """The Shaped task's terms with the David speed and both-feet-off terms; no lift."""
+    return {**push.shaped_rewards(control_dt), **_speed_and_feet()}
+
+
+def elena_ride_rewards(control_dt: float) -> dict[str, RewardTermCfg]:
+    """The Form task's terms without step_symmetry, with the David speed and both-feet-off
+    terms; no lift."""
+    rewards = push.form_rewards(control_dt)
+    del rewards["step_symmetry"]
+    return {**rewards, **_speed_and_feet()}
+
+
 def elena_hold_rewards(control_dt: float) -> dict[str, RewardTermCfg]:
     """The Form task's terms without step_symmetry (18: the base of Elena's weight sweep), with
     the speed and both-feet-off terms replaced and the stricter lift."""
@@ -394,6 +473,7 @@ class Variant:
     lift_seconds: tuple[float, float] = LIFT_SECONDS
     lift_rate: float = LIFT_RATE
     rolling_start_share: float = 0.0
+    start_pose_share: float = 0.0  # of the rolling starts, with the legs already tucked up
 
 
 VARIANTS = {
@@ -468,6 +548,67 @@ VARIANTS = {
         lift_rate=HOLD_LIFT_RATE,
         rolling_start_share=ROLLING_START_SHARE,
     ),
+    # The third set: 1.5 m/s at most, rolling starts, the static lift.
+    "shaped_static": Variant(
+        STATIC_LIFT_TASK_ID,
+        shaped_static_rewards,
+        tuple(FAST_STAGES),
+        True,
+        (0.0, 0.5, 1.0, 1.5),
+        (1.0, 1.5),
+        iterations=4000,
+        eval_seconds=15.0,
+        eval_warmup_s=5.0,
+        eval_lift_start_s=8.0,
+        eval_lift_seconds=4.0,
+        lift_seconds=HOLD_LIFT_SECONDS,
+        lift_rate=HOLD_LIFT_RATE,
+        rolling_start_share=ROLLING_START_SHARE,
+    ),
+    "shaped_static_finetune": Variant(
+        STATIC_FINETUNE_TASK_ID,
+        shaped_static_rewards,
+        (FAST_STAGES[0] | {"lin_vel_x": (0.15, 1.5)},),
+        True,
+        (0.0, 0.5, 1.0, 1.5),
+        (1.0, 1.5),
+        iterations=2000,
+        eval_seconds=15.0,
+        eval_warmup_s=5.0,
+        eval_lift_start_s=8.0,
+        eval_lift_seconds=4.0,
+        lift_seconds=HOLD_LIFT_SECONDS,
+        lift_rate=HOLD_LIFT_RATE,
+        rolling_start_share=ROLLING_START_SHARE,
+    ),
+    # Riding only (the button never comes on), also from a glide: half of the moving episodes
+    # start rolling, and half of those with the feet tucked up, to be caught and ridden on.
+    "ride_catch": Variant(
+        RIDE_CATCH_TASK_ID,
+        shaped_ride_rewards,
+        tuple(FAST_STAGES),
+        True,
+        (0.0, 0.5, 1.0, 1.5),
+        iterations=4000,
+        eval_seconds=15.0,
+        eval_warmup_s=5.0,
+        lift_rate=0.0,
+        rolling_start_share=ROLLING_START_SHARE,
+        start_pose_share=0.5,
+    ),
+    "elena_ride_catch": Variant(
+        ELENA_RIDE_CATCH_TASK_ID,
+        elena_ride_rewards,
+        tuple(FAST_STAGES),
+        True,
+        (0.0, 0.5, 1.0, 1.5),
+        iterations=4000,
+        eval_seconds=15.0,
+        eval_warmup_s=5.0,
+        lift_rate=0.0,
+        rolling_start_share=ROLLING_START_SHARE,
+        start_pose_share=0.5,
+    ),
     "elena_hold": Variant(
         ELENA_HOLD_TASK_ID,
         elena_hold_rewards,
@@ -502,6 +643,8 @@ def david_env_cfg(name: str, play: bool = False):
             lift_seconds=variant.lift_seconds,
             lift_rate=0.0 if play else variant.lift_rate,
             rolling_start_share=0.0 if play else variant.rolling_start_share,
+            start_pose=LIFT_POSE,
+            start_pose_share=variant.start_pose_share,
         )
         cfg.commands[push.COMMAND] = command
     command.ranges = dataclasses.replace(

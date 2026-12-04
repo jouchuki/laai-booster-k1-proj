@@ -16,6 +16,9 @@ command (printed in the terminal); the browser viewer (--viewer viser) has slide
 Pass --forward-speed MPS to hold a fixed command for the entire playback. In a task with the
 lift button (experiments/push/david.py), L in the native viewer holds it down and the next L
 lets it go: both feet stay off the floor in between, if the speed command is at least 0.5 m/s.
+For the push tasks the native viewer shows, top right, the speed command, the bike's speed and
+whether each foot is on the floor, and marks the floor: a footprint where each foot lands (left
+blue, right red) and a line along every glide (both feet off the floor) with its length.
 
 See docs/commands.md for CPU playback and the browser viewer alternative.
 """
@@ -72,6 +75,8 @@ def _compute_with_keyboard(self, dt, env_ids=None):
     if hasattr(self, "held_speed"):  # the lift button is allowed by the held speed
         self.held_speed = speed
     _compute(self, dt, env_ids)
+    if env_ids is None:
+        _track_ride(self._env)
     if speed is not None:
         self.vel_command_b[:, 0] = speed
         self.vel_command_b[:, 1:] = 0.0
@@ -138,6 +143,159 @@ def _native_init_with_keys(self, *args, key_callback=None, **kwargs):
 
 
 NativeMujocoViewer.__init__ = _native_init_with_keys
+
+
+# Native viewer, push tasks: marks on the floor. A footprint where each foot lands (left blue,
+# right red) and a line along every glide: the stretch the bike rolls with both feet off the
+# floor, green while it lasts and yellow once a foot is down again. World 0 only.
+_ride = {"glides": [], "open": None, "prints": [], "was_down": None, "last_x": None}
+_MAX_GLIDES, _MAX_PRINTS = 30, 60
+
+
+def _track_ride(env) -> None:
+    try:
+        bike = env.scene["bike"].data.root_link_pos_w[0, :2].tolist()
+        down = (env.scene.sensors["feet_floor_contact"].data.found[0] > 0).tolist()
+    except (KeyError, AttributeError):
+        return  # not a push task
+    robot = env.scene["robot"]
+    sites = robot.find_sites(("left_foot", "right_foot"))[0]
+    feet = robot.data.site_pos_w[0, sites, :2].tolist()
+    if _ride["last_x"] is not None and bike[0] < _ride["last_x"] - 0.5:  # the episode restarted
+        _ride.update(glides=[], open=None, prints=[], was_down=None)
+    _ride["last_x"] = bike[0]
+    was_down = _ride["was_down"] or down
+    for foot in (0, 1):
+        if down[foot] and not was_down[foot]:
+            _ride["prints"] = (_ride["prints"] + [(foot, feet[foot])])[-_MAX_PRINTS:]
+    if not any(down):  # gliding: start a line, or stretch the open one
+        start = _ride["open"][0] if _ride["open"] else bike
+        _ride["open"] = (start, bike)
+    elif _ride["open"]:
+        _ride["glides"] = (_ride["glides"] + [_ride["open"]])[-_MAX_GLIDES:]
+        _ride["open"] = None
+    _ride["was_down"] = down
+
+
+def _glide_length(glide) -> float:
+    (x0, y0), (x1, y1) = glide
+    return math.hypot(x1 - x0, y1 - y0)
+
+
+def _draw_ride(scn) -> None:
+    import mujoco
+    import numpy as np
+
+    def add(kind, rgba, label=""):
+        if scn.ngeom >= scn.maxgeom:
+            return None
+        geom = scn.geoms[scn.ngeom]
+        scn.ngeom += 1
+        mujoco.mjv_initGeom(
+            geom=geom,
+            type=kind,
+            size=np.zeros(3),
+            pos=np.zeros(3),
+            mat=np.eye(3).flatten(),
+            rgba=np.array(rgba, dtype=np.float32),
+        )
+        geom.category = mujoco.mjtCatBit.mjCAT_DECOR
+        geom.label = label
+        return geom
+
+    for foot, (x, y) in _ride["prints"]:
+        geom = add(
+            mujoco.mjtGeom.mjGEOM_CYLINDER.value,
+            [0.2, 0.4, 1, 0.9] if foot == 0 else [1, 0.25, 0.2, 0.9],
+        )
+        if geom is not None:
+            geom.size[:] = [0.03, 0.03, 0.003]
+            geom.pos[:] = [x, y, 0.003]
+    glides = [(g, [1.0, 0.85, 0.1, 1.0]) for g in _ride["glides"]]
+    if _ride["open"]:
+        glides.append((_ride["open"], [0.2, 1.0, 0.3, 1.0]))
+    for glide, rgba in glides:
+        length = _glide_length(glide)
+        if length < 0.02:
+            continue
+        (x0, y0), (x1, y1) = glide
+        geom = add(mujoco.mjtGeom.mjGEOM_CAPSULE.value, rgba, f"{length:.2f} m")
+        if geom is not None:
+            mujoco.mjv_connector(
+                geom=geom,
+                type=mujoco.mjtGeom.mjGEOM_CAPSULE.value,
+                width=0.015,
+                from_=np.array([x0, y0, 0.01]),
+                to=np.array([x1, y1, 0.01]),
+            )
+
+
+_selection_marker = NativeMujocoViewer._add_env_selection_marker
+
+
+def _selection_marker_with_ride(self, viewer) -> None:
+    _selection_marker(self, viewer)
+    _draw_ride(viewer.user_scn)
+
+
+NativeMujocoViewer._add_env_selection_marker = _selection_marker_with_ride
+
+
+# Native viewer, push tasks: a second text box (top right) with the speed command, the bike's
+# speed, whether each foot is on the floor and its height, and the lift button.
+def _ride_overlay(viewer_self) -> tuple | None:
+    import mujoco
+
+    env = viewer_self.env.unwrapped
+    i = viewer_self.env_idx
+    try:
+        bike = env.scene["bike"].data
+        feet = env.scene.sensors["feet_floor_contact"].data
+        command = env.command_manager.get_command("twist")[i]
+    except (KeyError, AttributeError):
+        return None  # not a push task
+    robot = env.scene["robot"]
+    sites = robot.find_sites(("left_foot", "right_foot"))[0]
+    height = 100.0 * (robot.data.site_pos_w[i, sites, 2] - env.scene.env_origins[i, 2])
+    down = feet.found[i] > 0
+    rows = {
+        "Speed command": f"{float(command[0]):.2f} m/s",
+        "Bike speed": f"{float(bike.root_link_lin_vel_b[i, 0]):.2f} m/s",
+        "Left foot": f"{'ON FLOOR' if down[0] else 'in the air'}  {float(height[0]):4.1f} cm",
+        "Right foot": f"{'ON FLOOR' if down[1] else 'in the air'}  {float(height[1]):4.1f} cm",
+    }
+    current = _glide_length(_ride["open"]) if _ride["open"] else 0.0
+    done = [_glide_length(g) for g in _ride["glides"]]
+    rows["Glide now"] = f"{current:.2f} m" if _ride["open"] else "-"
+    rows["Last glide"] = f"{done[-1]:.2f} m" if done else "-"
+    rows["Longest glide"] = f"{max(done + [current]):.2f} m" if done or current else "-"
+    if any(hasattr(term, "hold_lift") for term in _velocity_terms):
+        rows["Lift button (L)"] = "HELD" if float(command[1]) > 0.5 else "off"
+    return (
+        mujoco.mjtFontScale.mjFONTSCALE_150.value,
+        mujoco.mjtGridPos.mjGRID_TOPRIGHT.value,
+        "\n".join(rows),
+        "\n".join(rows.values()),
+    )
+
+
+_status_overlay = NativeMujocoViewer._set_status_overlay
+
+
+def _status_overlay_with_ride(self, viewer) -> None:
+    class Capture:  # mjlab sets its own box through set_texts; add ours to the same call
+        texts = None
+
+        def set_texts(self, texts):
+            self.texts = texts
+
+    capture = Capture()
+    _status_overlay(self, capture)
+    ride = _ride_overlay(self)
+    viewer.set_texts([t for t in (capture.texts, ride) if t is not None])
+
+
+NativeMujocoViewer._set_status_overlay = _status_overlay_with_ride
 
 # Repository root on the import path, so the tasks in experiments/ can be imported.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))

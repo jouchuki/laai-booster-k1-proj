@@ -23,7 +23,8 @@ Mirror, in how PPO uses its samples; a seventh (Steer) also commands a turn rate
 | File | What |
 |---|---|
 | `task.py` | All seven mjlab tasks |
-| `david.py` | Three more tasks: higher speeds and the lift button (David-8-Terms-Fast, David-8-Terms-Lift-Button, David-Shaped-Fast-Lift-Button) |
+| `david.py` | David's tasks: higher speeds, the lift button, riding on from a glide |
+| `glide.py` | Glide only: start rolling, feet up, coast as far as possible |
 | `symmetry.py` | Left-right mirror of the observations and actions (Simple-Mirror) |
 | `evaluate.py` | The final test, identical for all tasks |
 | `runner.py` | Runs that test at the last checkpoint and logs it (with the turning cases for Steer) |
@@ -299,6 +300,49 @@ Every push evaluation now also reports `arm_torque_ratio_mean` and `arm_torque_r
 `leg_joint_speed_rad_s`; a press row adds `lift_leg_joint_speed_rad_s` and
 `lift_bike_speed_mps`. The David tasks log the first and third in training too
 (`Episode_Metrics/arm_torque_ratio`, `leg_joint_speed_rad_s`).
+
+**Third set (2026-12-04; untested in training): glide and ride as two policies.** What the
+second set's runs showed (`logs/laai_push/2026-12-04_*`):
+
+- Every run lost its riding when the speed range went past 1.5 m/s at iteration 3,000: at the end
+  they sit still or creep on commands of 1.0 m/s or more. The iteration-2,900 checkpoints ride.
+- No run learned the Lift-Hold or the pose lift: during a press the feet were 2-5 cm up and the
+  legs still cycled. The first Shaped run's simpler lift (8-10 cm, legs cycling) stayed the best.
+- Rolling starts kept riding at speed alive: with them the Shaped Lift-Hold run rode to 1.5 m/s
+  at iteration 2,900, without them only to 0.8 m/s.
+- The bike does not balance itself: rolling with the legs tucked and no steering, it falls
+  within 1.1-1.5 s at any speed from 1.0 to 2.5 m/s. It also slows by about 0.4 m/s every second
+  with free wheels, and by 0.9 with 0.6 Nm of wheel friction (measured 0.2-0.6 s after the
+  start, upright), so a glide from 1.5 m/s is over within 2-4 s.
+
+So the glide is trained alone (`glide.py`), as a second policy to switch to while riding, and
+the ride policy learns to catch a glide.
+
+Glide tasks: every episode starts rolling at 0.8-2.0 m/s with the button held, a foot on the
+floor ends it after a 1 s grace period (so does slowing below 0.3 m/s), and the reward is the
+metres coasted with the feet up, the leg pose, still legs, and the Shaped task's balance and
+motor terms. 3,000 iterations. Their evaluation starts seated and rolling at 1.0, 1.5 and
+2.0 m/s with 0.3 Nm of wheel friction and reports `distance_m`, `glided_m`, `longest_glide_m`
+and how the episodes ended.
+
+| Task (`LAAI-K1-Push-Puky-David-Glide-...`) | Against the base |
+|---|---|
+| `Tucked` | The base: legs in the tucked pose; half of the episodes start already tucked, half seated |
+| `Tucked-Start-Tucked` | Every episode starts tucked: only balance |
+| `Still-Legs` | No set pose: feet 10 cm up and legs still; every start seated |
+| `Legs-Forward` | Legs stretched forward instead of tucked |
+| `Tucked-Touch-Penalty` | A touch costs a penalty instead of ending the episode |
+| `Tucked-Up-To-2-5mps` | Starts at up to 2.5 m/s |
+
+Ride tasks, up to 1.5 m/s in 4,000 iterations (`david.py`): half of the moving episodes start
+rolling at the commanded speed.
+
+| Task | Rewards | Lift |
+|---|---|---|
+| `LAAI-K1-Push-Puky-David-Shaped-1-5mps-Ride-Catch` | Shaped's 15 | None; half of the rolling starts begin with the feet tucked up, to be caught |
+| `LAAI-K1-Push-Puky-David-Elena-18-1-5mps-Ride-Catch` | Form's without `step_symmetry` | As above |
+| `LAAI-K1-Push-Puky-David-Shaped-1-5mps-Static-Lift` | Shaped's 15 | One policy with the button: raised feet earn 40% of the lift, still legs the rest |
+| `LAAI-K1-Push-Puky-David-Shaped-1-5mps-Static-Lift-Finetune` | As above | The same from 0.15-1.5 m/s at once, 2,000 iterations, to continue from a checkpoint |
 
 Not used in any task: `alive`, `joint_acc_l2`, `joint_torques_l2`, `bike_tilt_rate` (they
 added little in the free-bike runs) and a swing-foot clearance term (mjlab's needs a terrain

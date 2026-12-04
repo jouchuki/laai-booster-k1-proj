@@ -761,6 +761,24 @@ sbatch --job-name=push-david-shaped-lift-pose cluster/train.slurm LAAI-K1-Push-P
 sbatch --job-name=push-david-shaped-rolling cluster/train.slurm LAAI-K1-Push-Puky-David-Shaped-Up-To-2-5mps-Lift-Rolling-Start --agent.run-name david-shaped-up-to-2-5mps-lift-rolling-start-run1
 ```
 
+David's third set: the glide alone (3,000 iterations), riding that catches a glide, and one
+policy with a static lift (4,000). The second seed of the two base tasks shows how much is luck:
+
+```bash
+sbatch --job-name=glide-tucked cluster/train.slurm LAAI-K1-Push-Puky-David-Glide-Tucked --agent.run-name david-glide-tucked-run1
+sbatch --job-name=glide-tucked-s43 cluster/train.slurm LAAI-K1-Push-Puky-David-Glide-Tucked --agent.seed 43 --agent.run-name david-glide-tucked-s43
+sbatch --job-name=glide-start-tucked cluster/train.slurm LAAI-K1-Push-Puky-David-Glide-Tucked-Start-Tucked --agent.run-name david-glide-start-tucked-run1
+sbatch --job-name=glide-still-legs cluster/train.slurm LAAI-K1-Push-Puky-David-Glide-Still-Legs --agent.run-name david-glide-still-legs-run1
+sbatch --job-name=glide-legs-forward cluster/train.slurm LAAI-K1-Push-Puky-David-Glide-Legs-Forward --agent.run-name david-glide-legs-forward-run1
+sbatch --job-name=glide-touch-penalty cluster/train.slurm LAAI-K1-Push-Puky-David-Glide-Tucked-Touch-Penalty --agent.run-name david-glide-touch-penalty-run1
+sbatch --job-name=glide-2-5mps cluster/train.slurm LAAI-K1-Push-Puky-David-Glide-Tucked-Up-To-2-5mps --agent.run-name david-glide-up-to-2-5mps-run1
+sbatch --job-name=ride-catch cluster/train.slurm LAAI-K1-Push-Puky-David-Shaped-1-5mps-Ride-Catch --agent.run-name david-ride-catch-run1
+sbatch --job-name=ride-catch-s43 cluster/train.slurm LAAI-K1-Push-Puky-David-Shaped-1-5mps-Ride-Catch --agent.seed 43 --agent.run-name david-ride-catch-s43
+sbatch --job-name=ride-catch-elena cluster/train.slurm LAAI-K1-Push-Puky-David-Elena-18-1-5mps-Ride-Catch --agent.run-name david-ride-catch-elena-run1
+sbatch --job-name=static-lift cluster/train.slurm LAAI-K1-Push-Puky-David-Shaped-1-5mps-Static-Lift --agent.run-name david-static-lift-run1
+sbatch --job-name=static-lift-finetune cluster/train.slurm LAAI-K1-Push-Puky-David-Shaped-1-5mps-Static-Lift-Finetune --agent.init-policy-from logs/laai_push/2026-12-03_19-08-24_david-shaped-fast-lift-button-run1/model_3999.pt --agent.run-name david-static-lift-finetune-run1
+```
+
 ### Linux and macOS: CPU smoke run
 
 ```bash

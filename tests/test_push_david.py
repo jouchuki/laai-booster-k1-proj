@@ -143,7 +143,7 @@ def test_lift_pose_is_met_at_the_tucked_pose_only():
             q[:, robot.find_joints(f".*{part}.*")[0]] += change
         robot.write_joint_position_to_sim(q)
         env.sim.forward()
-        ids, target = env._laai_lift_pose
+        ids, target = david.leg_pose_target(env, david.LIFT_POSE)
         assert torch.allclose(robot.data.joint_pos[:, ids], target, atol=1e-5)
         assert (david.foot_height(env) > 0.10).all()  # the soles are clear of the floor
     finally:
