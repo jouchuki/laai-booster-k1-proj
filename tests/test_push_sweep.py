@@ -53,7 +53,7 @@ def test_steer_sets_swap_the_line_for_the_turn_rate():
 def test_stages_have_the_expected_configs():
     groups = {c.name: c for c in sweep.make_stage("groups")}
     assert len(groups) == 2 + 2 * len(sweep.GROUPS)
-    assert groups["all-no-form"].terms == sweep.parse_set("all-form")  # the Shaped task
+    assert groups["all-no-form"].terms == sweep.parse_set("all-form")
     assert groups["simple"].terms == sweep.parse_set("simple")
     assert "track_bike_turn_rate" not in groups["all"].terms
     terms = sweep.make_stage("terms", "simple+balance")
@@ -92,7 +92,7 @@ def test_overrides_match_the_form_task_rewards():
     rewards = push.push_env_cfg(shaped=True, form=True).rewards
     assert set(rewards) == set(sweep.TASK_TERMS[push.FORM_TASK_ID])
     shaped = push.push_env_cfg(shaped=True).rewards
-    assert set(sweep.parse_set("all-form")) == set(shaped)
+    assert set(sweep.parse_set("all-form-stride")) == set(shaped)
     simple = push.push_env_cfg().rewards
     assert set(sweep.parse_set("simple")) == set(simple)
     assert set(push.push_env_cfg(steer=True).rewards) == set(sweep.TASK_TERMS[push.STEER_TASK_ID])

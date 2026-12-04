@@ -738,7 +738,7 @@ weights overridden on the command line.
 ### Linux GPU cluster: one stage on Hex
 
 From the repository root on the login node. List the runs, check them with SLURM, then submit
-(24 GPU jobs for the `groups` stage at 2 seeds):
+(28 GPU jobs for the `groups` stage at 2 seeds):
 
 ```bash
 uv run --no-sync --group train python scripts/sweep_push.py plan groups
@@ -762,6 +762,13 @@ Then the next stage from the simplest passing set, for example:
 
 ```bash
 uv run --no-sync --group train python scripts/sweep_push.py submit terms --base simple+gait+motors --seeds 2
+```
+
+Named sets, one config each (`sets`). The stride comparison of 2026-12-03: the robot-tested
+no-step_symmetry rewards, with foot reach, with swing height, and with both (4 GPU jobs):
+
+```bash
+uv run --no-sync --group train python scripts/sweep_push.py submit sets --base "base=all-step_symmetry-stride,reach=all-step_symmetry-swing_height,lift=all-step_symmetry-foot_reach,reach-lift=all-step_symmetry" --seeds 1
 ```
 
 The same stages for the steering task (`plan`, `submit` and its options all take `--task`):

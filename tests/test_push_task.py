@@ -48,6 +48,8 @@ def test_both_tasks_differ_only_in_their_rewards():
         "leg_band",
         "bike_collision",
         "step_symmetry",
+        "foot_reach",
+        "swing_height",
     }
     for name, term in shaped.rewards.items():
         assert form.rewards[name].weight == term.weight
@@ -436,3 +438,44 @@ def test_step_tracker_scores_alternating_steps_as_symmetric(form_env):
     _walk(lopsided, 200, 0.02, right_offset=0.3, right_force=0.6, right_range=0.1)
     b = lopsided.asymmetry()
     assert b["force"].item() > 0.3 and b["swing"].item() > 0.2
+
+
+def test_step_tracker_measures_reach_at_touchdown_and_swing_lift(form_env):
+    t = push.StepTracker(form_env)
+    for name, value in vars(t).items():
+        if isinstance(value, torch.Tensor) and value.shape[:1] == (2,):
+            setattr(t, name, value[:1].clone())
+    dt = 0.02
+    for k in range(120):
+        phase = (k * dt) % 0.6  # 0.4 s down, then a 0.2 s swing
+        down = phase < 0.4
+        swing = math.sin(math.pi * (phase - 0.4) / 0.2) if not down else 0.0
+        # Left: lands 10 cm ahead, lifts 9 cm. Right: lands 15 cm behind, lifts 3 cm.
+        ahead = torch.tensor([[0.10 - 0.25 * phase, -0.15 - 0.1 * phase]])
+        height = torch.tensor([[0.05 + 0.09 * swing, 0.05 + 0.03 * swing]])
+        t.advance(
+            dt,
+            down=torch.tensor([[down, down]]),
+            force=torch.tensor([[0.3, 0.3]]),
+            q=torch.zeros(1, 2, 3),
+            ahead=ahead,
+            height=height,
+        )
+    s = t.stride()
+    assert s["valid"].all()
+    assert s["reach"][0].tolist() == pytest.approx([0.10, -0.15], abs=1e-4)
+    assert s["lift"][0].tolist() == pytest.approx([0.09, 0.03], abs=0.005)
+
+
+def test_stride_terms_are_in_the_form_task_and_the_sweep():
+    from experiments.push import sweep
+
+    form = push.push_env_cfg(shaped=True, form=True)
+    assert form.rewards["foot_reach"].params == {"target": push.REACH_TARGET_M}
+    assert form.rewards["swing_height"].params["target"] == push.SWING_HEIGHT_M
+    assert {"foot_reach_m", "swing_lift_cm"} <= set(form.metrics)
+    assert sweep.GROUPS["stride"] == ("foot_reach", "swing_height")
+    configs = sweep.make_stage("sets", "base=all-step_symmetry-stride,reach-lift=all-step_symmetry")
+    assert [c.name for c in configs] == ["base", "reach-lift"]
+    assert not {"foot_reach", "swing_height", "step_symmetry"} & set(configs[0].terms)
+    assert {"foot_reach", "swing_height"} <= set(configs[1].terms)

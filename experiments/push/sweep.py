@@ -41,6 +41,7 @@ GROUPS = {
     "balance": ("bike_upright",),
     "motors": ("arm_effort", "action_acc_l2", "torque_near_limit"),
     "form": ("trunk_to_bike", "leg_band", "bike_collision", "step_symmetry"),
+    "stride": ("foot_reach", "swing_height"),
 }
 SETS = {
     "core": CORE,
@@ -122,7 +123,7 @@ def _config(name: str, terms, scales: dict[str, float] | None = None) -> Config:
 
 
 def stage_groups(task: str = FORM_TASK_ID) -> list[Config]:
-    """All, Simple, all minus each group (all-no-form is the Shaped task), Simple plus each."""
+    """All, Simple, all minus each group, Simple plus each group."""
     configs = [_config(name, parse_set(name, task)) for name in ("all", "simple")]
     for group in GROUPS:
         configs.append(_config(f"all-no-{group}", parse_set(f"all-{group}", task)))
@@ -151,7 +152,22 @@ def stage_weights(base: str, task: str = FORM_TASK_ID, factors=(0.5, 2.0)) -> li
     return configs
 
 
-STAGES = {"groups": stage_groups, "terms": stage_terms, "weights": stage_weights}
+def stage_sets(base: str, task: str = FORM_TASK_ID) -> list[Config]:
+    """One config per comma-separated set expression in `base`, named after it or, written
+    as "name=expression", after `name`."""
+    configs = []
+    for spec in base.split(","):
+        name, _, expression = spec.strip().rpartition("=")
+        configs.append(_config(name or expression, parse_set(expression, task)))
+    return configs
+
+
+STAGES = {
+    "groups": stage_groups,
+    "terms": stage_terms,
+    "weights": stage_weights,
+    "sets": stage_sets,
+}
 
 
 def make_stage(stage: str, base: str = "all", task: str = FORM_TASK_ID) -> list[Config]:

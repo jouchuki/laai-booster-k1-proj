@@ -123,6 +123,14 @@ LEG_BODIES = {"hip": "hip_roll_link", "knee": "knee_pitch_link", "foot": "ankle_
 # Step symmetry: a step's stats only count for this long after that foot's last touchdown.
 STEP_STALE_S = 2.0
 STEP_PITCH_JOINTS = ("hip_pitch", "knee_pitch", "ankle_pitch")
+# Stride (2026-12-03): no-step_symmetry s42 paddled with both feet 11-19 cm behind its hips and
+# lifted them 5-6 cm (rehearsal, 0.15 m/s); on the robot that became a shuffle. These two terms
+# ask for a foot that lands in front of its hip and swings clearly off the floor. Both hold the
+# latest step's value while it is recent, as step_symmetry does, and count while moving only.
+REACH_TARGET_M = 0.08  # touchdown this far ahead of the hip, along the bike, earns full reward
+SWING_HEIGHT_M = 0.10  # peak lift of a swing above where the foot left the floor
+SWING_HEIGHT_STD = 0.04  # m: a 6 cm swing earns 37% of the reward, a 14 cm swing as much
+STRIDE_STALE_S = 1.0  # a step's reach and lift count for this long after its touchdown
 
 
 def _line(env) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
@@ -422,6 +430,12 @@ class StepTracker:
         self.has_swing = torch.zeros(n, 2, dtype=torch.bool, device=dev)
         self.has_stance = torch.zeros(n, 2, dtype=torch.bool, device=dev)
         self.has_phase = torch.zeros(n, 2, dtype=torch.bool, device=dev)
+        # Stride: foot ahead of its hip at touchdown (m, along the bike) and peak swing lift.
+        self.lift_z = torch.zeros(n, 2, device=dev)
+        self.peak_z = torch.full((n, 2), -math.inf, device=dev)
+        self.reach = torch.zeros(n, 2, device=dev)
+        self.lift_height = torch.zeros(n, 2, device=dev)
+        self.has_stride = torch.zeros(n, 2, dtype=torch.bool, device=dev)
 
     @staticmethod
     def of(env, update: bool = True) -> StepTracker:
@@ -443,25 +457,41 @@ class StepTracker:
         self.air[ids] = self.stance_force[ids] = self.swing_range[ids] = 0.0
         self.phase[ids] = 0.5
         self.has_swing[ids] = self.has_stance[ids] = self.has_phase[ids] = False
+        self.lift_z[ids] = self.reach[ids] = self.lift_height[ids] = 0.0
+        self.peak_z[ids] = -math.inf
+        self.has_stride[ids] = False
 
     def update(self, env) -> None:
         if env.common_step_counter == self.step:
             return
         self.step = env.common_step_counter
         sensor = env.scene.sensors["feet_floor_contact"].data
+        ahead, height = feet_ahead_and_height(env)
         self.advance(
             env.step_dt,
             down=sensor.found > 0,
             force=sensor.force.norm(dim=-1) / sit.ROBOT_WEIGHT_N,
             q=env.scene["robot"].data.joint_pos[:, self.joint_ids],
+            ahead=ahead,
+            height=height,
         )
 
-    def advance(self, dt: float, down, force, q) -> None:
+    def advance(self, dt: float, down, force, q, ahead=None, height=None) -> None:
         """One control step: feet down [worlds, 2], floor force per foot (share of the weight)
-        [worlds, 2], pitch joints [worlds, 2 legs, 3]."""
+        [worlds, 2], pitch joints [worlds, 2 legs, 3]; optionally each foot's distance ahead of
+        its hip along the bike and its height (m) [worlds, 2]."""
         self.t += dt
         t = self.t.unsqueeze(-1).expand(-1, 2)
         lift, touch = self.prev_down & ~down, ~self.prev_down & down
+        if ahead is not None and height is not None:
+            # Stride: lift height from where the foot left the floor; reach at touchdown.
+            self.lift_z = torch.where(lift, height, self.lift_z)
+            self.peak_z = torch.where(~down, torch.maximum(self.peak_z, height), self.peak_z)
+            stepped = touch & torch.isfinite(self.peak_z)
+            self.lift_height = torch.where(stepped, self.peak_z - self.lift_z, self.lift_height)
+            self.reach = torch.where(touch, ahead, self.reach)
+            self.has_stride |= stepped
+            self.peak_z = torch.where(touch, -math.inf, self.peak_z)
 
         # Stance ends: keep its mean force.
         done = lift & (self.force_n > 0)
@@ -508,6 +538,72 @@ class StepTracker:
             "phase": (self.phase - 0.5).abs().mean(-1),
             "valid": (self.has_swing & self.has_stance & self.has_phase).all(-1) & recent,
         }
+
+    def stride(self) -> dict[str, torch.Tensor]:
+        """Each foot's latest step [worlds, 2]: reach (m ahead of its hip at touchdown), lift
+        (m), and whether it is recent (STRIDE_STALE_S)."""
+        recent = self.t.unsqueeze(-1) - self.touch_t < STRIDE_STALE_S
+        return {"reach": self.reach, "lift": self.lift_height, "valid": self.has_stride & recent}
+
+
+def feet_ahead_and_height(env) -> tuple[torch.Tensor, torch.Tensor]:
+    """Each foot site's distance ahead of its hip along the bike, and its height (m)
+    [worlds, 2 legs]. Ahead is in the bike's frame, so a leaning or turning bike does not
+    change it; the height is world z, the floor being flat."""
+    robot, bike = env.scene["robot"], env.scene["bike"].data
+    ids = getattr(env, "_laai_stride_ids", None)
+    if ids is None:
+        feet, _ = robot.find_sites(FOOT_SITES)
+        hips = [robot.find_bodies(f"^{side}_{LEG_BODIES['hip']}$")[0][0] for side in sit.SIDES]
+        ids = env._laai_stride_ids = (feet, hips)
+    feet, hips = ids
+    foot = robot.data.site_pos_w[:, feet]
+    rel = foot - robot.data.body_link_pos_w[:, hips]
+    quat = bike.root_link_quat_w.unsqueeze(1).expand(-1, 2, -1)
+    return quat_apply_inverse(quat, rel)[..., 0], foot[..., 2]
+
+
+class _stride_term:
+    """Shared reset for the terms reading StepTracker."""
+
+    def __init__(self, cfg: RewardTermCfg, env):
+        self.env = env
+
+    def reset(self, env_ids=None) -> None:
+        StepTracker.of(self.env, update=False).reset(env_ids)
+
+
+class foot_reach(_stride_term):
+    """Feet landing ahead of their hips, while moving: per foot, its latest touchdown's
+    distance ahead of the hip over `target`, capped at 1 (behind the hip counts negative, down
+    to -1); averaged over both feet, 0 for a foot without a recent step."""
+
+    def __call__(self, env, target: float) -> torch.Tensor:
+        s = StepTracker.of(env).stride()
+        value = (s["reach"] / target).clamp(-1.0, 1.0) * s["valid"].float()
+        moving = speed_command(env).abs() > MOVING
+        return value.mean(-1) * moving.float()
+
+
+class swing_height(_stride_term):
+    """Steps that clear the floor, while moving: per foot, exp(-((lift - target) / std)^2) on
+    its latest swing's peak lift; averaged over both feet, 0 for a foot without a recent step."""
+
+    def __call__(self, env, target: float, std: float) -> torch.Tensor:
+        s = StepTracker.of(env).stride()
+        value = torch.exp(-torch.square((s["lift"] - target) / std)) * s["valid"].float()
+        moving = speed_command(env).abs() > MOVING
+        return value.mean(-1) * moving.float()
+
+
+def foot_reach_m(env) -> torch.Tensor:
+    """Mean of both feet's latest touchdown distance ahead of the hip (m)."""
+    return StepTracker.of(env).stride()["reach"].mean(-1)
+
+
+def swing_lift_cm(env) -> torch.Tensor:
+    """Mean of both feet's latest swing lift (cm)."""
+    return 100.0 * StepTracker.of(env).stride()["lift"].mean(-1)
 
 
 class step_symmetry:
@@ -697,6 +793,12 @@ def form_rewards(control_dt: float) -> dict[str, RewardTermCfg]:
             weight=0.5,
             params={"std_ratio": 0.2, "std_rad": 0.15, "std_phase": 0.15},
         ),
+        "foot_reach": RewardTermCfg(func=foot_reach, weight=0.5, params={"target": REACH_TARGET_M}),
+        "swing_height": RewardTermCfg(
+            func=swing_height,
+            weight=0.5,
+            params={"target": SWING_HEIGHT_M, "std": SWING_HEIGHT_STD},
+        ),
     }
 
 
@@ -869,6 +971,8 @@ def push_env_cfg(
                 func=step_asymmetry_metric, params={"key": "swing"}
             ),
             "steps_tracked": MetricsTermCfg(func=step_asymmetry_metric, params={"key": "valid"}),
+            "foot_reach_m": MetricsTermCfg(func=foot_reach_m),
+            "swing_lift_cm": MetricsTermCfg(func=swing_lift_cm),
         }
     )
     return cfg
