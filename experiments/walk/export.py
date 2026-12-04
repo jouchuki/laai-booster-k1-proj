@@ -96,7 +96,7 @@ def deploy_frame(env, mjlab_joints, last_action_mjlab):
     return torch.cat([ang, grav, cmd, q - q0, qd * K.JOINT_VEL_SCALE, act])
 
 
-def main(task_id: str = K.TASK_ID):
+def main(task_id: str = K.TASK_ID, *, forward_only: bool = False):
     """Export a checkpoint of `task_id` (any task with the walk policy's interface)."""
     ap = argparse.ArgumentParser()
     ap.add_argument("--checkpoint", required=True)
@@ -130,21 +130,20 @@ def main(task_id: str = K.TASK_ID):
     steps = int(args.seconds / env.step_dt)
 
     def set_command(t):
-        # Scripted commands for the test: stand, walk forward, curve, walk back, stand.
+        # Exercise only commands supported by the task.
         if cmd_term is None:
             return
         phase = t * env.step_dt / args.seconds
-        vx, wz = (
-            (0.0, 0.0)
-            if phase < 0.1
-            else (0.5, 0.0)
-            if phase < 0.5
-            else (0.3, 0.6)
-            if phase < 0.7
-            else (-0.2, 0.0)
-            if phase < 0.9
-            else (0.0, 0.0)
-        )
+        if forward_only:
+            vx, wz = (0.2 if 0.1 <= phase < 0.9 else 0.0), 0.0
+        elif phase < 0.1 or phase >= 0.9:
+            vx, wz = 0.0, 0.0
+        elif phase < 0.5:
+            vx, wz = 0.5, 0.0
+        elif phase < 0.7:
+            vx, wz = 0.3, 0.6
+        else:
+            vx, wz = -0.2, 0.0
         cmd_term.vel_command_b[:] = torch.tensor(
             [vx, 0.0, wz], device=cmd_term.vel_command_b.device
         )

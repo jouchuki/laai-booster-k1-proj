@@ -27,6 +27,12 @@ tasks train on exactly the same scene and command, and differ only in their rewa
 
 ## Robot task
 
+`laai_push_no_step_symmetry` uses the Form sweep's seed-42 actor with a 0.2 m/s forward cap
+and the seated controller's 4 rad/s joint-speed stop. The installer bundles its
+[exported actor](runs/no-step_symmetry-s42/policy.pt) and launcher. See the
+[rehearsal and deployment commands](../../docs/commands.md#robot-test-puky-push-without-step-symmetry)
+and [rollout video](runs/no-step_symmetry-s42/demo.mp4).
+
 `laai_push` runs an exported push policy on the robot. It is `laai_sit`
 (experiments/sit/deploy/laai_sit.py): the seated pose and gains, X and A, its safety stops and
 damping after any stop. It adds one thing, the speed command:
@@ -44,6 +50,8 @@ Half the stiffness halves that holding torque for the same hand offset. The arms
 widens to 0.6 rad, so it still trips at the same torque. In rehearsal (both policies, 0 and 0.15
 m/s, joints 0.15 rad off, 40 N push) the legs and the bike speed hardly change and the stops
 are the same.
+Policies trained before 2026-12-03 never saw arms this soft (training scaled them by at least
+0.85); training now does (`ARM_KP_RANGE`).
 
 `robot/install.sh push POLICY.pt` installs it together with `laai_sit.py`, whose classes it
 reuses; `robot/setup_robot.sh ROBOT_IP push POLICY.pt` also copies it to the robot.
@@ -75,6 +83,7 @@ the low end of the stick.
 | Wheels | Per episode, both wheels get the same friction loss, 0-0.6 Nm (`WHEEL_FRICTION_NM`): from free rolling to about a carpet (rolling-resistance coefficient about 0.05). Before 2026-12-03 the wheels rolled almost freely, and the policies barely moved the real Puky ([robot test](robot_tests/2026-12-03/notes.md)) |
 | Episode | 20 s. Ends early when the bike tilts more than 20 deg or the trunk more than 35 deg from seated |
 | Pushes, motor and body randomization, torque limits, PPO | As [sit_free](../sit_free/README.md) (pushes of at most 0.2 m/s) |
+| Arm stiffness | Per world, the eight arm motors' stiffness is scaled by 0.5-1.15 (`ARM_KP_RANGE`) instead of sit's 0.85-1.15, down to the robot task `laai_push_soft_arms`. Legs keep 0.85-1.15; damping keeps 0.6-1.6 |
 | Training | 3,000 iterations by default, logged to `logs/laai_push/` and W&B group `laai_push` |
 
 Holding the seated pose with zero actions, the moved saddle alone leans the bike by up to

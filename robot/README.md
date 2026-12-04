@@ -17,5 +17,9 @@ For university lab equipment and arena access, follow the
 | `robot_info.py` | Connects with Booster's `boosteros` SDK and prints the robot's model, mode and joint count (Linux, on the robot's network) |
 
 Edit task files in `experiments/<experiment>/deploy/`, never the copies inside `booster_deploy`.
+For `push`, the installer bundles the seed-42 actor as `models/laai_push_no_step_symmetry.pt`
+with its launcher. An explicit `push POLICY.pt` also installs that file as `models/laai_push.pt`
+for the general push tasks. Both use the seated controller.
+See the [push deployment commands](../docs/commands.md#robot-test-puky-push-without-step-symmetry).
 Robot logins (user, IP, password) are never committed; see [docs/handover/](../docs/handover/README.md)
 for the local credentials file.

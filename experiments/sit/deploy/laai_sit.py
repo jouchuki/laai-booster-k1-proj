@@ -327,6 +327,7 @@ class SitPolicy(SeatedSafety, LocomotionPolicy):
     walk task's shake watchdog."""
 
     task_name = "laai_sit"
+    experiment = "sit"
 
     def __init__(self, cfg, controller):
         # One CPU thread: faster on the robot (see laai_walk.py).
@@ -337,8 +338,8 @@ class SitPolicy(SeatedSafety, LocomotionPolicy):
             path = os.path.join(_HERE, path)
         if not os.path.isfile(path):
             raise FileNotFoundError(
-                f"No sit policy at {path}. Export one with experiments/sit/export.py, keep it as "
-                "experiments/sit/runs/runN/policy.pt and install it with robot/install.sh sit."
+                f"No {self.task_name} policy at {path}. Install the exported policy with "
+                f"robot/install.sh {self.experiment}."
             )
         super().__init__(cfg, controller)  # LocomotionPolicy: loads the model
         self._prev_action = None

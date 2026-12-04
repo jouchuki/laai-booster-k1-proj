@@ -222,15 +222,21 @@ def load_tasks() -> None:
 
 
 def watchdog_limits(cfg) -> dict:
-    mod = sys.modules.get(getattr(cfg.policy.constructor, "__module__", ""), None)
-    get = lambda name, default: float(getattr(mod, name, default))
+    # A task may inherit its watchdog from another deployment module (push uses sit).
+    constructor = cfg.policy.constructor
+    bases = getattr(constructor, "__mro__", (constructor,))
+    modules = [sys.modules.get(getattr(base, "__module__", "")) for base in bases]
+
+    def get(name, default):
+        return next((float(getattr(mod, name)) for mod in modules if hasattr(mod, name)), default)
+
     return {
         "joint_vel": get("MAX_JOINT_VEL", 15.0),
         "jump": get("MAX_ACTION_JUMP", 2.5),
         "jump_steps": int(get("JUMP_STEPS", 3)),
         "window": int(get("SHAKE_WINDOW", 10)),
         "mean_jump": get("MAX_MEAN_JUMP", 0.8),
-        "tilt": get("MAX_TILT_DEG", 35.0),
+        "tilt": get("MAX_TILT_CHANGE_DEG", get("MAX_TILT_DEG", 35.0)),
     }
 
 
@@ -269,6 +275,8 @@ def dry_run(args) -> int:
 
     ctl = DryRunController(cfg, source, (args.vx, args.vy, args.vyaw))
     policy = ctl.policy
+    reference_gravity = getattr(policy, "_seated_gravity", torch.tensor([0.0, 0.0, -1.0]))
+    reference_gravity = reference_gravity.detach().cpu().numpy()
     names = list(cfg.robot.joint_names)
     n = ctl.robot.num_joints
     limits = watchdog_limits(cfg)
@@ -344,7 +352,7 @@ def dry_run(args) -> int:
 
             if (log["t"][-1] - last_print >= 1.0) or k == steps - 1:
                 last_print = log["t"][-1]
-                tilt = math.degrees(math.acos(max(-1.0, min(1.0, -float(gravity[2])))))
+                tilt = math.degrees(math.acos(np.clip(gravity @ reference_gravity, -1.0, 1.0)))
                 mj = sum(jumps) / len(jumps) if jumps else 0.0
                 print(
                     f"t={log['t'][-1]:5.1f}s  tilt={tilt:4.1f}deg  max|joint vel|="
@@ -378,17 +386,18 @@ def dry_run(args) -> int:
         "motor_counts": sorted(source.motor_counts),
         "watchdog_trips": ctl.trips,
         "limits": limits,
+        "reference_gravity": reference_gravity.tolist(),
     }
     np.savez(path, meta=json.dumps(meta), **L)
-    report(L, meta, cfg, source, ctl, limits)
+    failures = report(L, meta, cfg, source, ctl, limits)
     print(f"\nFull log: {path}")
-    return 0
+    return int(args.fail_on_checks and failures > 0)
 
 
 # ----------------------------------------------------------------------------------------------
 # Report
 # ----------------------------------------------------------------------------------------------
-def report(L, meta, cfg, source, ctl, limits) -> None:
+def report(L, meta, cfg, source, ctl, limits) -> int:
     names = meta["joint_names"]
     n = len(names)
     dt = meta["policy_dt"]
@@ -436,12 +445,15 @@ def report(L, meta, cfg, source, ctl, limits) -> None:
 
     print("\nIMU")
     g = L["gravity"]
-    tilt = np.degrees(np.arccos(np.clip(-g[:, 2], -1, 1)))
+    reference = np.array(meta["reference_gravity"])
+    tilt = np.degrees(np.arccos(np.clip(g @ reference, -1, 1)))
     gm = g.mean(0)
+    alignment = gm @ reference
     line(
-        "OK" if gm[2] < -0.95 else ("FAIL" if gm[2] > 0 else "WARN"),
-        f"gravity in body frame {np.round(gm.astype(float), 3).tolist()} (upright robot: about [0, 0, -1]); "
-        f"tilt {tilt.mean():.1f} deg average, {tilt.max():.1f} max",
+        "OK" if alignment > 0.95 else ("FAIL" if alignment < 0 else "WARN"),
+        f"gravity in body frame {np.round(gm.astype(float), 3).tolist()} "
+        f"(expected {np.round(reference, 3).tolist()}); tilt from the reference pose "
+        f"{tilt.mean():.1f} deg average, {tilt.max():.1f} max",
     )
     gyro = L["gyro"]
     line(
@@ -531,6 +543,7 @@ def report(L, meta, cfg, source, ctl, limits) -> None:
         print("Look at the WARN items before running the policy on the motors.")
     else:
         print("All checks passed. Next step: the harness test with deploy.py.")
+    return status_counts["FAIL"]
 
 
 # Values from the MuJoCo rehearsal (python scripts/dry_run.py --task laai_walk --source mujoco
@@ -564,6 +577,9 @@ def main() -> int:
         help="ros = live robot (default); mujoco = rehearsal on the Mac",
     )
     ap.add_argument("--noise", action="store_true", help="mujoco only: add rough sensor noise")
+    ap.add_argument(
+        "--fail-on-checks", action="store_true", help="exit nonzero if the report contains FAIL"
+    )
     return dry_run(ap.parse_args())
 
 
