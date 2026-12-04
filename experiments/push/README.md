@@ -13,11 +13,13 @@ tasks train on exactly the same scene and command, and differ only in their rewa
 | `LAAI-K1-Push-Puky-Shaped` | The same 5, plus 10 terms for the gait, the posture and the motor load |
 | `LAAI-K1-Push-Puky-Form` | The shaped 15, plus 4 terms for the riding form (not trained yet) |
 | `LAAI-K1-Push-Puky-Steer` | The form 19, with `on_line` swapped for turn-rate tracking; the command also carries a turn rate ([Steering](#steering); not trained yet) |
+| `LAAI-K1-Push-Puky-Glide` | Form's 19 plus `glide`; both feet may leave the floor from 0.5 m/s, speeds up to 1 m/s ([Gliding](#gliding-and-the-figure-8); not trained yet) |
+| `LAAI-K1-Push-Puky-Steer-Glide` | The same changes on the Steer task ([Gliding](#gliding-and-the-figure-8); not trained yet) |
 
 | File | What |
 |---|---|
-| `task.py` | The four mjlab tasks |
-| `evaluate.py` | The final test, identical for all tasks |
+| `task.py` | The six mjlab tasks |
+| `evaluate.py` | The final test, identical for all tasks (plus the figure 8 for the Steer tasks) |
 | `runner.py` | Runs that test at the last checkpoint and logs it (with the turning cases for Steer) |
 | `sweep.py` | The reward sweep: reward sets, stages, pass/fail gates and ranking ([below](#reward-sweep)) |
 | `export.py` | Export to booster_deploy's policy format (all tasks have the same interface) |
@@ -107,6 +109,71 @@ rate matched that within 0.01-0.02 rad/s from 3 to 17.5 deg of steering. Three l
 * A tight turn at low speed is out of reach: 0.2 rad/s at 0.2 m/s would need about 28 deg.
   So the evaluation's turning cases are on the 2 m radius: 0.2 m/s at +-0.1 rad/s and 0.4 m/s
   at +-0.2 rad/s.
+
+## Gliding and the figure 8
+
+**Gliding.** `LAAI-K1-Push-Puky-Glide` (straight line, from Form) and
+`LAAI-K1-Push-Puky-Steer-Glide` (from Steer) teach one policy to ride slowly, quickly, and fast
+enough to glide with both feet up, then put its feet down again as the glide slows.
+Everything else is their base task's, except (constants in `task.py`, Gliding):
+
+| Item | Setting |
+|---|---|
+| Command | Two more stages: 0.15-1.0 m/s at iteration 2500, 0.15-1.5 m/s at 3500 (`GLIDE_STAGES`); 5,000 iterations. Steer-Glide's turn rate widens to +-0.5 rad/s, still capped at 0.5/m x speed |
+| `track_bike_speed` (+2.0) | On the speed averaged over about 2 s instead of 0.5 s, with a tolerance of 20% of the command (at least 0.15 m/s): push above the command, glide down below it, push again |
+| `saddle_load` (+2.0) | Twice the other tasks': the saddle carries the weight |
+| `arm_effort` (-5e-3) | Arms steer, the body balances. Squared arm torque, five times the other tasks' weight, except steering: opposite shoulder-pitch torques turn the bar and count at 20% (the old cost). The same torque on both shoulders, shoulder roll and the elbows push, pull or lean on the bar and cost in full |
+| `both_feet_off` (-1.0) | Only while the bike is slower than `GLIDE_SPEED` (0.8 m/s): below it, both feet up is hopping, and a slowing glide has to end |
+| `glide` (+0.5, new) | Both feet up while the bike **and** the command are at least `GLIDE_SPEED`. As much as the `step_symmetry` reward it gives up while gliding |
+| `feet_air_time` (+0.5) | As before (each foot in the air for 0.05-0.5 s), but while gliding (as `glide`) both feet count in full, so a long glide earns no less than short hops |
+| Torque stop (termination) | Any motor above 90% of its limit ends the episode as a fall (-5), after the first second (settling briefly spikes). The robot's own stop is 90% for 0.5 s; this never lets it get there. The soft `torque_near_limit` cost from 80% stays |
+| Metric | `glide_share`: both feet up with the bike at `GLIDE_SPEED` or faster |
+
+Removing `both_feet_off` altogether is not the way: the `no-both_feet_off` run keeps both
+feet up 80% of the time at 0.2 m/s and 75% at 0.4 m/s, hopping at every speed. The threshold
+is a guess; per run it is `--env.rewards.<term>.params.min-speed` for `both-feet-off`,
+`feet-air-time` and `glide` (keep the three equal). The sweep's `glide` stage tries 0.8
+and 1.0 m/s, each with and without the `glide` reward. The wheels' randomized rolling
+resistance slows every glide, as the real floor would.
+
+On a bike, steering is also how a rider balances: a rolling bike stays up by steering into its
+lean. So "arms only for steering" still lets the arms balance the bike through the bar, but
+not by pushing, pulling or leaning on it.
+
+The Glide tasks' evaluation adds 0.8 and 1.2 m/s rows, keeps the torque stop (an episode
+it ends counts as a failure) and reports `glide_share` per row (`glide_speed_mps` in
+`evaluation.json`). From the run's threshold up, the no-hopping gate does not apply and the
+speed gate takes the episode's mean speed, since push-and-glide swings it around the command.
+
+A 2-iteration CPU smoke run from the no-step-symmetry actor (2026-12-04) survives 0-0.4 m/s,
+87.5% of episodes at 0.8 m/s, none at 1.2 m/s (most ended by the torque stop, 12.5% by the
+bike falling): the untrained policy pushes too hard for speeds it never saw.
+
+**The figure 8.** The Steer tasks' evaluation also rides a figure 8 (`figure_eight` in
+`evaluation.json`, W&B `Evaluation/<policy or zero_action>/figure8/*`): two 2.5 m loops, left
+then right, touching where the bike starts, 31.4 m in all, at 0.4 m/s. A pure-pursuit
+follower (`PathFollower` in `evaluate.py`, 0.8 m lookahead) turns the bike's position and
+heading into a speed and turn-rate command each control step, like a joystick, so the policy
+is unchanged. The follower's progress only moves forward, so the crossing in the middle never
+sends it to the other loop. A perfect kinematic bike stays within 0.15 m of the path. Reported
+per course: `finished_fraction` (worlds that ride the whole 8), `progress`, `finish_time_s`,
+`cross_track_mean_m` and `_max_m`, speed, both feet off, glide, torque and bike contact, plus
+world 0's track (`trace_world0_xy`). The sweep's gates: at least 90% finish, mean distance from
+the path at most 0.5 m.
+
+**Starting a Steer run from a straight-task checkpoint.** The straight tasks never vary the
+turn rate, so an imported actor's input normalizer has a spread of exactly 0 for it and divides
+a 0.15 rad/s command by rsl_rl's 0.01 epsilon: 15, against about +-2 for every other input. A
+2-iteration Steer-Glide smoke run from the no-step-symmetry actor then fell in every moving
+case. `PushRunner` now gives inputs that never varied a spread of 0.1 when it imports an actor
+(`rescale_unseen_inputs`, recorded in `params/initialization.json`; 20 inputs for that actor:
+the turn rate and sideways speed over 10 history steps). The same smoke run then survives
+every case.
+
+The follower needs the bike's position, which the simulation has and the robot does not yet:
+on the robot the same commands would need odometry or motion capture, or a timed open-loop
+sequence (straight, a left circle, a right circle). `experiments/joystick` is a separate
+approach: a steering-angle command and random sampled routes.
 
 ## Rewards
 
@@ -220,7 +287,8 @@ too. Each task uses only the terms it has, so the Steer task's `all` has 19 term
 | Distance from the line, straight rows | at most 0.3 m |
 | Mean yaw rate, turning rows | within 30% of the commanded turn rate |
 | Time above 90% of a motor's torque limit | at most 2% (the robot stops at 90% for 0.5 s) |
-| Time with both feet off the floor | at most 10% |
+| Time with both feet off the floor | at most 10% (Glide tasks: only below the glide threshold) |
+| Figure 8 (Steer tasks) | at least 90% of worlds finish; mean distance from the path at most 0.5 m |
 | Time touching the bike outside the saddle | at most 5% |
 
 `collect` ranks the configurations: passing on every seed first, then fewest active terms,

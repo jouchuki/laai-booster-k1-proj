@@ -413,3 +413,164 @@ def test_step_tracker_scores_alternating_steps_as_symmetric(form_env):
     _walk(lopsided, 200, 0.02, right_offset=0.3, right_force=0.6, right_range=0.1)
     b = lopsided.asymmetry()
     assert b["force"].item() > 0.3 and b["swing"].item() > 0.2
+
+
+def test_glide_tasks_lift_the_feet_off_penalty_from_the_glide_speed():
+    for steer in (False, True):
+        cfg = push.push_env_cfg(steer=steer, glide=True)
+        rewards = cfg.rewards
+        assert rewards["both_feet_off"].weight == -1.0
+        assert rewards["both_feet_off"].params == {"min_speed": push.GLIDE_SPEED}
+        assert rewards["glide"].params == {"min_speed": push.GLIDE_SPEED}
+        assert rewards["feet_air_time"].params["min_speed"] == push.GLIDE_SPEED
+        assert ("on_line" in rewards) != steer
+        stages = cfg.curriculum["command_vel"].params["velocity_stages"]
+        assert [s["lin_vel_x"][1] for s in stages] == [0.3, 0.6, 1.0, 1.5]
+        assert stages[-1]["step"] < push.GLIDE_ITERATIONS * 24
+        top = stages[-1]["ang_vel_z"] if steer else (0.0, 0.0)
+        assert top[1] <= push.MAX_CURVATURE * 1.0
+        assert cfg.commands[push.COMMAND].ranges.lin_vel_x == (0.15, 0.3)
+        play = push.push_env_cfg(steer=steer, glide=True, play=True)
+        assert play.commands[push.COMMAND].ranges.lin_vel_x == (0.15, 1.5)
+        # Average speed over 2 s, saddle twice, arms for steering, the torque stop.
+        assert rewards["track_bike_speed"].params["tau"] == push.GLIDE_SPEED_FILTER_S
+        assert rewards["saddle_load"].weight == 2.0
+        assert rewards["arm_effort"].func is push.arm_effort_except_steering
+        assert rewards["arm_effort"].weight == 5 * push.shaped_rewards(0.02)["arm_effort"].weight
+        assert "torque_stop" in cfg.terminations
+    assert "torque_stop" not in push.push_env_cfg(steer=True).terminations
+    assert load_rl_cfg(push.GLIDE_TASK_ID).max_iterations == push.GLIDE_ITERATIONS
+    # The other tasks keep the penalty at every speed.
+    assert push.push_env_cfg(steer=True).rewards["both_feet_off"].func is push.both_feet_off
+    assert load_runner_cls(push.GLIDE_TASK_ID).glide
+    assert load_runner_cls(push.STEER_GLIDE_TASK_ID).turns
+
+
+def test_glide_terms_depend_on_bike_speed_and_command(form_env, monkeypatch):
+    env = form_env
+    off = torch.ones(2)
+    monkeypatch.setattr(push, "both_feet_off", lambda env: off)
+    monkeypatch.setattr(push, "bike_speed", lambda env: torch.tensor([0.3, 0.7]))
+    monkeypatch.setattr(push, "speed_command", lambda env: torch.tensor([0.8, 0.8]))
+    assert push.both_feet_off_slow(env, 0.5).tolist() == [1.0, 0.0]
+    assert push.glide(env, 0.5).tolist() == [0.0, 1.0]
+    monkeypatch.setattr(push, "speed_command", lambda env: torch.tensor([0.8, 0.3]))
+    assert push.glide(env, 0.5).tolist() == [0.0, 0.0], "a slow command is no time to glide"
+
+
+def test_figure_eight_path_and_follower_trace_the_eight():
+    from experiments.push.evaluate import PathFollower, figure_eight_path
+
+    r = 2.5
+    path = figure_eight_path(r)
+    assert path[0].tolist() == [0.0, 0.0] and path[-1].tolist() == [0.0, 0.0]
+    assert path[:, 1].max() == pytest.approx(2 * r, abs=1e-3)
+    assert path[:, 1].min() == pytest.approx(-2 * r, abs=1e-3)
+    assert (path[1:] - path[:-1]).norm(dim=-1).sum() == pytest.approx(4 * math.pi * r, rel=1e-3)
+    # A kinematic bike at 0.4 m/s steered by the follower, the turn rate capped as in training.
+    follower = PathFollower(path, 1, lookahead=0.8)
+    xy, heading, v, dt = torch.zeros(1, 2), torch.zeros(1), 0.4, 0.02
+    worst = 0.0
+    for _ in range(int(4 * math.pi * r / v / dt) + 500):
+        curvature, cross = follower.update(xy, heading)
+        worst = max(worst, float(cross))
+        turn = (v * curvature).clamp(-push.MAX_CURVATURE * v, push.MAX_CURVATURE * v)
+        heading = heading + turn * dt
+        xy = xy + v * dt * torch.stack([torch.cos(heading), torch.sin(heading)], -1)
+        if follower.index[0] >= follower.last - follower.ahead // 2:
+            break
+    assert follower.progress()[0] > 0.95
+    assert worst < 0.15, "the follower keeps a perfect bike on the path"
+
+
+def test_figure_eight_course_reports_zero_actions_going_nowhere():
+    from experiments.push import evaluate
+
+    def zero(obs):
+        return torch.zeros(obs.batch_size[0], 20)
+
+    env = evaluate._make_env("cpu", 2, 3, seconds=3.0)
+    try:
+        course = evaluate.run_figure_eight(env, zero, "cpu", 2, 3, glide_speed=0.5)
+    finally:
+        env.close()
+    assert course["success_fraction"] == 1.0
+    assert course["finished_fraction"] == 0.0 and course["finish_time_s"] is None
+    assert course["progress"] < 0.01 and course["cross_track_mean_m"] < 0.05
+    assert course["glide_share"] == 0.0 and course["trace_world0_xy"]
+
+
+def test_imported_actor_inputs_that_never_varied_get_a_neutral_spread():
+    from rsl_rl.modules.normalization import EmpiricalNormalization
+
+    from experiments.push.runner import UNSEEN_INPUT_SPREAD, rescale_unseen_inputs
+
+    normalizer = EmpiricalNormalization(3)
+    normalizer.train()
+    normalizer.update(torch.tensor([[0.2, 0.0, 1.0], [0.4, 0.0, -1.0]]))
+    assert normalizer._std[0, 1] == 0.0  # like the turn rate in the straight tasks
+    before = normalizer(torch.tensor([[0.3, 0.15, 0.0]]))
+    assert before[0, 1] == pytest.approx(15.0)  # 0.15 / eps: far outside the other inputs
+    assert rescale_unseen_inputs(normalizer) == 1
+    after = normalizer(torch.tensor([[0.3, 0.15, 0.0]]))
+    assert after[0, 1] == pytest.approx(0.15 / (UNSEEN_INPUT_SPREAD + normalizer.eps))
+    assert after[0, 0] == before[0, 0] and after[0, 2] == before[0, 2]
+    assert normalizer(torch.zeros(1, 3))[0, 1] == 0.0  # an input that stays zero still is
+
+
+def test_air_time_pays_in_full_while_gliding_and_as_before_otherwise(form_env, monkeypatch):
+    env = form_env
+    stepping = torch.tensor([1.0, 1.0])  # one foot within 0.05-0.5 s, for both worlds
+    monkeypatch.setattr(push.velocity_mdp, "feet_air_time", lambda env, **kw: stepping)
+    monkeypatch.setattr(push, "glide", lambda env, min_speed: torch.tensor([1.0, 0.0]))
+    reward = push.feet_air_time_glide(env, 0.5, sensor_name="feet_floor_contact")
+    assert reward.tolist() == [2.0, 1.0], "a glide earns both feet; stepping is unchanged"
+
+
+def test_speed_tolerance_grows_with_the_command(form_env, monkeypatch):
+    env = form_env
+    term = push.track_bike_speed(None, env)
+    monkeypatch.setattr(push, "bike_speed", lambda env: torch.tensor([0.0, 1.2]))
+    monkeypatch.setattr(push, "speed_command", lambda env: torch.tensor([0.2, 1.5]))
+    term.filtered[:] = torch.tensor([0.05, 1.2])
+    reward = term(env, std=0.15, tau=1e9, std_ratio=0.2)  # tau: keep the filtered speed
+    # 0.15 m/s off at 0.2 m/s uses the 0.15 floor; 0.3 m/s off at 1.5 m/s uses 20% of 1.5.
+    assert reward.tolist() == pytest.approx([math.exp(-1.0), math.exp(-1.0)])
+
+
+def test_arm_effort_charges_pushing_on_the_bar_but_barely_steering(form_env, monkeypatch):
+    env = form_env
+    arms = {
+        j: torch.zeros(1, 2)
+        for j in ("shoulder_pitch", "shoulder_roll", "elbow_pitch", "elbow_yaw")
+    }
+    monkeypatch.setattr(push, "_arm_torques", lambda env: arms)
+    arms["shoulder_pitch"] = torch.tensor([[10.0, -10.0]])  # opposite: turning the bar
+    steering = push.arm_effort_except_steering(env, 0.2)
+    arms["shoulder_pitch"] = torch.tensor([[10.0, 10.0]])  # the same way: pushing on it
+    pushing = push.arm_effort_except_steering(env, 0.2)
+    assert steering.item() == pytest.approx(0.2 * 200.0) and pushing.item() == 200.0
+    arms["elbow_pitch"] = torch.tensor([[3.0, 0.0]])
+    assert push.arm_effort_except_steering(env, 0.2).item() == 209.0
+
+
+def test_arm_torques_find_both_sides_of_each_arm_joint(form_env):
+    env = form_env
+    env.reset()
+    torques = push._arm_torques(env)
+    names = [n.rsplit("/", 1)[-1] for n in env.scene["robot"].actuator_names]
+    for joint, ids in env._laai_arm_index.items():
+        assert [names[i] for i in ids] == [
+            next(n for n in names if f"{side}_{joint}" in n) for side in ("left", "right")
+        ]
+        assert torques[joint].shape == (env.num_envs, 2)
+
+
+def test_torque_stop_waits_for_the_first_second(form_env, monkeypatch):
+    env = form_env
+    monkeypatch.setattr(push, "torque_ratio", lambda env: torch.tensor([[0.95], [0.85]]))
+    env.episode_length_buf[:] = 10  # 0.2 s: still settling
+    assert not push.torque_stop(env, 0.9, 1.0).any()
+    env.episode_length_buf[:] = 100
+    assert push.torque_stop(env, 0.9, 1.0).tolist() == [True, False]
+    env.episode_length_buf[:] = 0

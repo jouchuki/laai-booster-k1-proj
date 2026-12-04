@@ -6,13 +6,17 @@ Linux GPU cluster, repository root on the Hex login node (submits one job per ru
     uv run --no-sync --group train python scripts/sweep_push.py submit groups --seeds 2
     uv run --no-sync --group train python scripts/sweep_push.py submit terms --base simple+gait+motors
     uv run --no-sync --group train python scripts/sweep_push.py submit groups --task LAAI-K1-Push-Puky-Steer
+    uv run --no-sync --group train python scripts/sweep_push.py submit glide --task LAAI-K1-Push-Puky-Glide \
+        --base all-step_symmetry --init-policy-from experiments/push/runs/no-step-symmetry/s42/model_2999.pt
     uv run --no-sync --group train python scripts/sweep_push.py collect logs/laai_push/sweeps/<sweep>
 
 Linux and macOS, repository root (each run trained here, one after another; for smoke tests):
     uv run --group train python scripts/sweep_push.py submit groups --local --only simple,all --iterations 2
 
 Every run is --task (default LAAI-K1-Push-Puky-Form; or LAAI-K1-Push-Puky-Steer, which also
-turns) with reward weights overridden on the command line.
+turns; or LAAI-K1-Push-Puky-Glide / -Steer-Glide, which may glide with both feet up at speed)
+with reward weights (and, in the glide stage, the glide threshold) overridden on the command
+line.
 The sweep's manifest (runs, commands, job ids, git revision) and its ranked results go to
 logs/laai_push/sweeps/<sweep>/; each run logs as usual to logs/laai_push/<date>_<run-name>/,
 and to W&B group <sweep>.
@@ -49,7 +53,9 @@ def task_defaults(task: str) -> dict[str, float]:
 
 def train_args(config, defaults, *, task, seed, iterations, run_name, init_policy_from=None):
     args = [task, *sweep.overrides(config, defaults)]
-    args += ["--agent.max-iterations", str(iterations), "--agent.seed", str(seed)]
+    if iterations is not None:  # otherwise the task's own (3000; 5000 for the Glide tasks)
+        args += ["--agent.max-iterations", str(iterations)]
+    args += ["--agent.seed", str(seed)]
     args += ["--agent.run-name", run_name]
     if init_policy_from:
         args += ["--agent.init-policy-from", str(init_policy_from)]
@@ -65,8 +71,12 @@ def plan(args) -> tuple[str, list[dict]]:
             sys.exit(f"--only: no such configs in this stage: {sorted(unknown)}")
         configs = [c for c in configs if c.name in wanted]
     stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
-    steer = "-steer" if args.task == sweep.STEER_TASK_ID else ""
-    name = f"sweep{steer}-{args.stage}-{stamp}"
+    suffix = {
+        sweep.STEER_TASK_ID: "-steer",
+        sweep.GLIDE_TASK_ID: "-glide",
+        sweep.STEER_GLIDE_TASK_ID: "-steer-glide",
+    }.get(args.task, "")
+    name = f"sweep{suffix}-{args.stage}-{stamp}"
     defaults = task_defaults(args.task)
     runs = []
     for config in configs:
@@ -79,6 +89,7 @@ def plan(args) -> tuple[str, list[dict]]:
                     "run_name": run_name,
                     "terms": list(config.terms),
                     "scales": {t: s for t, s in config.scales.items() if s != 0.0},
+                    "glide_speed": config.glide_speed,
                     "train_args": train_args(
                         config,
                         defaults,
@@ -129,6 +140,8 @@ def cmd_plan(args) -> None:
     for config, run in configs.items():
         scaled = {t: s for t, s in run["scales"].items() if s != 1.0}
         extra = f"  scaled {scaled}" if scaled else ""
+        if run.get("glide_speed") is not None:
+            extra += f"  glide from {run['glide_speed']:g} m/s"
         print(f"{config:28s} {len(run['terms']):2d} terms: {' '.join(run['terms'])}{extra}")
 
 
@@ -227,7 +240,9 @@ def main(argv=None) -> None:
         p.add_argument("--only", help="comma-separated config names to keep")
         p.add_argument("--seeds", type=int, default=2, help="seeds per config (default 2)")
         p.add_argument("--seed", type=int, default=42, help="first seed (default 42)")
-        p.add_argument("--iterations", type=int, default=3000)
+        p.add_argument(
+            "--iterations", type=int, help="training iterations (default: the task's own)"
+        )
         p.add_argument("--init-policy-from", type=Path, help="actor checkpoint for every run")
         if command == "submit":
             where = p.add_mutually_exclusive_group()

@@ -777,6 +777,41 @@ uv run --no-sync --group train python scripts/sweep_push.py submit groups --task
 `--cpu` submits to `cluster/train_cpu.slurm` instead; `--time`, `--num-envs`,
 `--iterations` and `--init-policy-from` apply to every run; `--only a,b` keeps some configs.
 
+### Linux GPU cluster: gliding, straight and turning (batches A and B)
+
+Why and how: [experiments/push/README.md](../experiments/push/README.md#gliding-and-the-figure-8).
+Both batches train a Glide task (5,000 iterations, speeds up to 1.5 m/s, the torque stop) from
+the deployed no-step-symmetry actor and leave `step_symmetry` out, as it did. Each tries the
+glide threshold at 0.8 and 1.0 m/s, with and without the `glide` reward (4 configs x 2 seeds = 8
+GPU jobs each). They are independent, so submit them together. From the repository root on the
+login node, check each with `--test-only` first.
+
+Batch A, the straight line:
+
+```bash
+uv run --no-sync --group train python scripts/sweep_push.py submit glide --task LAAI-K1-Push-Puky-Glide --base all-step_symmetry --seeds 2 --init-policy-from experiments/push/runs/no-step-symmetry/s42/model_2999.pt --test-only
+```
+
+```bash
+uv run --no-sync --group train python scripts/sweep_push.py submit glide --task LAAI-K1-Push-Puky-Glide --base all-step_symmetry --seeds 2 --init-policy-from experiments/push/runs/no-step-symmetry/s42/model_2999.pt
+```
+
+Batch B, turning as well (its evaluation also rides the figure 8):
+
+```bash
+uv run --no-sync --group train python scripts/sweep_push.py submit glide --task LAAI-K1-Push-Puky-Steer-Glide --base all-step_symmetry --seeds 2 --init-policy-from experiments/push/runs/no-step-symmetry/s42/model_2999.pt --test-only
+```
+
+```bash
+uv run --no-sync --group train python scripts/sweep_push.py submit glide --task LAAI-K1-Push-Puky-Steer-Glide --base all-step_symmetry --seeds 2 --init-policy-from experiments/push/runs/no-step-symmetry/s42/model_2999.pt
+```
+
+Rank each when its jobs finish (the folder is printed at submission):
+
+```bash
+uv run --no-sync --group train python scripts/sweep_push.py collect logs/laai_push/sweeps/<sweep>
+```
+
 ### Linux and macOS: local smoke sweep
 
 Trains each run here, one after another (2 iterations, 8 environments, TensorBoard only):
@@ -789,6 +824,13 @@ The steering task:
 
 ```bash
 uv run --group train python scripts/sweep_push.py submit groups --task LAAI-K1-Push-Puky-Steer --local --only simple --seeds 1 --iterations 2
+```
+
+Gliding and turning together, from the no-step-symmetry actor (the final evaluation includes
+the figure 8 and takes several minutes on a CPU):
+
+```bash
+uv run --group train python scripts/sweep_push.py submit glide --task LAAI-K1-Push-Puky-Steer-Glide --base all-step_symmetry --local --only glide0.8 --seeds 1 --iterations 2 --init-policy-from experiments/push/runs/no-step-symmetry/s42/model_2999.pt
 ```
 
 ## Robot test: the push policy
