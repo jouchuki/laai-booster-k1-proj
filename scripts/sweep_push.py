@@ -227,7 +227,8 @@ def main(argv=None) -> None:
             "--base",
             default="all",
             help='reward set for the terms and weights stages, e.g. "simple+gait+motors" '
-            'or "all-form-arm_effort" (sets: core, task, simple, all, '
+            'or "all-form-arm_effort"; for the sets stage, several sets separated by commas, '
+            "one config each (sets: core, task, simple, all, "
             + ", ".join(sweep.GROUPS)
             + "; or term names)",
         )

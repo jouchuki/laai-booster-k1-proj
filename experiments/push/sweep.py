@@ -45,14 +45,19 @@ GROUPS = {
     "motors": ("arm_effort", "action_acc_l2", "torque_near_limit"),
     "form": ("trunk_to_bike", "leg_band", "bike_collision", "step_symmetry"),
 }
+# Opt-in groups: in the tasks at weight 0 and not in `all`, so existing sets mean what they did;
+# a config that names them (e.g. "all-step_symmetry+stride") trains them at OPT_IN_WEIGHTS.
+OPT_IN = {"stride": ("foot_reach", "swing_height")}
+OPT_IN_WEIGHTS = {"foot_reach": 0.5, "swing_height": 0.5}  # as STRIDE_WEIGHT in task.py
 SETS = {
     "core": CORE,
     "task": TASK,
     "simple": CORE + TASK,
     "all": CORE + TASK + tuple(t for g in GROUPS.values() for t in g),
     **GROUPS,
+    **OPT_IN,
 }
-ALL_TERMS = SETS["all"]
+ALL_TERMS = SETS["all"] + tuple(t for g in OPT_IN.values() for t in g)
 TASK_TERMS = {
     FORM_TASK_ID: tuple(t for t in ALL_TERMS if t not in (TURN, GLIDE)),
     STEER_TASK_ID: tuple(t for t in ALL_TERMS if t not in ("on_line", GLIDE)),
@@ -136,7 +141,7 @@ def _config(name: str, terms, scales: dict[str, float] | None = None) -> Config:
 
 
 def stage_groups(task: str = FORM_TASK_ID) -> list[Config]:
-    """All, Simple, all minus each group (all-no-form is the Shaped task), Simple plus each."""
+    """All, Simple, all minus each group, Simple plus each group."""
     configs = [_config(name, parse_set(name, task)) for name in ("all", "simple")]
     for group in GROUPS:
         configs.append(_config(f"all-no-{group}", parse_set(f"all-{group}", task)))
@@ -181,11 +186,22 @@ def stage_weights(base: str, task: str = FORM_TASK_ID, factors=(0.5, 2.0)) -> li
     return configs
 
 
+def stage_sets(base: str, task: str = FORM_TASK_ID) -> list[Config]:
+    """One config per comma-separated set expression in `base`, named after it or, written
+    as "name=expression", after `name`."""
+    configs = []
+    for spec in base.split(","):
+        name, _, expression = spec.strip().rpartition("=")
+        configs.append(_config(name or expression, parse_set(expression, task)))
+    return configs
+
+
 STAGES = {
     "groups": stage_groups,
     "terms": stage_terms,
     "weights": stage_weights,
     "glide": stage_glide,
+    "sets": stage_sets,
 }
 
 
@@ -207,7 +223,8 @@ def overrides(config: Config, defaults: dict[str, float]) -> list[str]:
         raise ValueError(f"the task's rewards and the sweep's terms differ: {expected}")
     args: list[str] = []
     for term in task_terms:
-        weight = defaults[term] * config.scales.get(term, 0.0) + 0.0  # + 0.0: no "-0"
+        base = defaults[term] or OPT_IN_WEIGHTS.get(term, 0.0)
+        weight = base * config.scales.get(term, 0.0) + 0.0  # + 0.0: no "-0"
         if weight != defaults[term]:
             args += [f"--env.rewards.{term.replace('_', '-')}.weight", f"{weight:g}"]
     if config.glide_speed is not None:

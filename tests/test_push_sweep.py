@@ -42,7 +42,8 @@ def test_steer_sets_swap_the_line_for_the_turn_rate():
     terms = [c.name for c in sweep.make_stage("terms", "simple", steer)]
     assert terms == ["base", "no-saddle_load", "no-action_rate_l2"]
     groups = {c.name: c for c in sweep.make_stage("groups", task=steer)}
-    assert groups["all"].terms == sweep.TASK_TERMS[steer]
+    assert groups["all"].terms == sweep.parse_set("all", steer)
+    assert set(groups["all"].terms) | set(sweep.SETS["stride"]) == set(sweep.TASK_TERMS[steer])
     defaults = {t: 1.0 for t in sweep.TASK_TERMS[steer]}
     args = sweep.overrides(groups["simple"], defaults)
     assert "--env.rewards.on-line.weight" not in args
@@ -54,7 +55,7 @@ def test_steer_sets_swap_the_line_for_the_turn_rate():
 def test_stages_have_the_expected_configs():
     groups = {c.name: c for c in sweep.make_stage("groups")}
     assert len(groups) == 2 + 2 * len(sweep.GROUPS)
-    assert groups["all-no-form"].terms == sweep.parse_set("all-form")  # the Shaped task
+    assert groups["all-no-form"].terms == sweep.parse_set("all-form")
     assert groups["simple"].terms == sweep.parse_set("simple")
     assert "track_bike_turn_rate" not in groups["all"].terms
     terms = sweep.make_stage("terms", "simple+balance")
@@ -93,7 +94,7 @@ def test_overrides_match_the_form_task_rewards():
     rewards = push.push_env_cfg(shaped=True, form=True).rewards
     assert set(rewards) == set(sweep.TASK_TERMS[push.FORM_TASK_ID])
     shaped = push.push_env_cfg(shaped=True).rewards
-    assert set(sweep.parse_set("all-form")) == set(shaped)
+    assert set(sweep.parse_set("all-form")) == {t for t, r in shaped.items() if r.weight}
     simple = push.push_env_cfg().rewards
     assert set(sweep.parse_set("simple")) == set(simple)
     assert set(push.push_env_cfg(steer=True).rewards) == set(sweep.TASK_TERMS[push.STEER_TASK_ID])
@@ -272,7 +273,7 @@ def test_glide_stage_varies_the_threshold_with_and_without_the_reward():
     assert sweep.GLIDE in configs["glide0.8"].terms
     assert sweep.GLIDE not in configs["glide0.8-no-reward"].terms
     assert "both_feet_off" in configs["glide0.8-no-reward"].terms  # still on below 0.4 m/s
-    defaults = {t: 1.0 for t in sweep.TASK_TERMS[task]}
+    defaults = {t: 0.0 if t in sweep.OPT_IN_WEIGHTS else 1.0 for t in sweep.TASK_TERMS[task]}
     args = sweep.overrides(configs["glide1-no-reward"], defaults)
     assert args == [
         "--env.rewards.glide.weight",

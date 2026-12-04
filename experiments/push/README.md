@@ -226,6 +226,20 @@ the tracking reward at a 0.3 m/s command, but 37% at 0.15 m/s.
 | `bike_collision` | -1.0 | Any contact between the robot and the bike outside the saddle (1 per step), plus the force as a share of the body weight (at most 1 more). Holding the bar is free: the forearm-fork contacts are excluded because the hands are welded to the grips. A side effect is that the forearms touching the fork elsewhere is not seen either |
 | `step_symmetry` | +0.5 | Left and right steps alike and half a step apart, while moving: compares each foot's latest step (air time, mean floor force during stance, range of the hip, knee and ankle pitch over the swing) and when each foot lands as a share of its step period after the other foot's landing (0.5 = alternating). 0 until both feet have stepped within the last 2 s, so a still or one-footed robot earns nothing |
 
+**Stride** (2026-12-03; opt-in, untested in training). Both terms are in every task at weight 0
+(off); a sweep config with `+stride` trains them at +0.5 (`STRIDE_WEIGHT`), and `all` leaves them
+out, so existing commands train what they did before. No-step_symmetry
+s42 paddled with both feet 11-19 cm behind its hips and lifted them 5-6 cm (rehearsal at
+0.15 m/s); on the robot that became a shuffle with the legs behind. Both terms hold the latest
+step's value for 1 s after its touchdown, while moving only:
+
+| Term | Weight | What it targets |
+|---|---|---|
+| `foot_reach` | +0.5 | Feet landing ahead of their hips: each foot's distance ahead of its hip along the bike at its latest touchdown, over 8 cm (`REACH_TARGET_M`), capped at 1 and down to -1 behind the hip; mean of both feet |
+| `swing_height` | +0.5 | Steps that clear the floor: exp(-((lift - 10 cm) / 4 cm)^2) on each foot's latest swing (`SWING_HEIGHT_M`, `SWING_HEIGHT_STD`), the peak height above where the foot left the floor; mean of both feet |
+
+Metrics `foot_reach_m` and `swing_lift_cm` (all tasks) show both.
+
 The symmetry term compares whole steps, not instantaneous states, because one foot pushing
 harder at a given moment is often the correct balancing move. A mirror-symmetry loss in PPO
 (rsl_rl's `symmetry` extension) would be the other way to enforce this; it is not used.
@@ -278,13 +292,15 @@ the same code. Each run's weights are in its `params/env.yaml`.
 | `groups` | All 19 terms; Simple; all minus one group; Simple plus one group (12 configs, 24 runs). `all-no-form` is the Shaped task |
 | `terms --base <set>` | Leave-one-out of each term in the base set, except the core |
 | `weights --base <set>` | Each term of the base set at 0.5x and 2x (not `failure`) |
+| `sets --base <name>=<set>,...` | One config per set, named `name` (or after the set) |
 
 Start each stage from the simplest set that passed the one before, for example
 `--base simple+gait+motors` or `--base all-form-arm_effort`. Sets: `core`
 (`track_bike_speed`, `failure`, and for Steer `track_bike_turn_rate`: never removed), `task`
 (`on_line` for Form, `saddle_load`, `action_rate_l2`), `simple` (core + task), `all`, and the
-groups `gait`, `posture`, `balance`, `motors`, `form` as in the tables above. Term names work
-too. Each task uses only the terms it has, so the Steer task's `all` has 19 terms as well.
+groups `gait`, `posture`, `balance`, `motors`, `form` as in the tables above, plus the opt-in
+`stride` (not in `all`: add it, e.g. `all-step_symmetry+stride`). Term names work too. Each task
+uses only the terms it has, so the Steer task's `all` has 19 terms as well.
 
 **Passing** is fixed gates on the final evaluation, on every seed:
 
