@@ -48,6 +48,8 @@ def test_both_tasks_differ_only_in_their_rewards():
         "leg_band",
         "bike_collision",
         "step_symmetry",
+        "foot_reach",
+        "swing_height",
     }
     for name, term in shaped.rewards.items():
         assert form.rewards[name].weight == term.weight
@@ -597,3 +599,57 @@ def test_torque_stop_waits_for_the_first_second(form_env, monkeypatch):
     env.episode_length_buf[:] = 100
     assert push.torque_stop(env, 0.9, 1.0).tolist() == [True, False]
     env.episode_length_buf[:] = 0
+
+
+def test_step_tracker_measures_reach_at_touchdown_and_swing_lift(form_env):
+    t = push.StepTracker(form_env)
+    for name, value in vars(t).items():
+        if isinstance(value, torch.Tensor) and value.shape[:1] == (2,):
+            setattr(t, name, value[:1].clone())
+    dt = 0.02
+    for k in range(120):
+        phase = (k * dt) % 0.6  # 0.4 s down, then a 0.2 s swing
+        down = phase < 0.4
+        swing = math.sin(math.pi * (phase - 0.4) / 0.2) if not down else 0.0
+        # Left: lands 10 cm ahead, lifts 9 cm. Right: lands 15 cm behind, lifts 3 cm.
+        ahead = torch.tensor([[0.10 - 0.25 * phase, -0.15 - 0.1 * phase]])
+        height = torch.tensor([[0.05 + 0.09 * swing, 0.05 + 0.03 * swing]])
+        t.advance(
+            dt,
+            down=torch.tensor([[down, down]]),
+            force=torch.tensor([[0.3, 0.3]]),
+            q=torch.zeros(1, 2, 3),
+            ahead=ahead,
+            height=height,
+        )
+    s = t.stride()
+    assert s["valid"].all()
+    assert s["reach"][0].tolist() == pytest.approx([0.10, -0.15], abs=1e-4)
+    assert s["lift"][0].tolist() == pytest.approx([0.09, 0.03], abs=0.005)
+
+
+def test_stride_terms_are_opt_in_for_the_tasks_and_the_sweep():
+    from experiments.push import sweep
+
+    form = push.push_env_cfg(shaped=True, form=True)
+    assert form.rewards["foot_reach"].params == {"target": push.REACH_TARGET_M}
+    assert form.rewards["swing_height"].params["target"] == push.SWING_HEIGHT_M
+    assert form.rewards["foot_reach"].weight == form.rewards["swing_height"].weight == 0.0
+    assert {"foot_reach_m", "swing_lift_cm"} <= set(form.metrics)
+    assert sweep.SETS["stride"] == ("foot_reach", "swing_height")
+    assert not set(sweep.SETS["stride"]) & set(sweep.parse_set("all"))
+    assert sweep.OPT_IN_WEIGHTS == dict.fromkeys(sweep.SETS["stride"], push.STRIDE_WEIGHT)
+    defaults = {name: term.weight for name, term in form.rewards.items()}
+    plain, stride = sweep.make_stage(
+        "sets", "plain=all-step_symmetry,stride=all-step_symmetry+stride"
+    )
+    assert "foot-reach" not in " ".join(sweep.overrides(plain, defaults))
+    args = sweep.overrides(stride, defaults)
+    for term in ("foot-reach", "swing-height"):
+        assert args[args.index(f"--env.rewards.{term}.weight") + 1] == "0.5"
+    saddle = {c.name: c for c in sweep.make_stage("weights", "all-step_symmetry+stride")}
+    args = sweep.overrides(saddle["saddle_load-x2"], defaults)
+    assert args[args.index("--env.rewards.foot-reach.weight") + 1] == "0.5"
+    assert args[args.index("--env.rewards.saddle-load.weight") + 1] == "2"
+    glide = push.push_env_cfg(steer=True, glide=True).rewards
+    assert glide["foot_reach"].weight == 0.0, "gliding keeps its rewards"

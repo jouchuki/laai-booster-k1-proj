@@ -738,7 +738,7 @@ weights overridden on the command line.
 ### Linux GPU cluster: one stage on Hex
 
 From the repository root on the login node. List the runs, check them with SLURM, then submit
-(24 GPU jobs for the `groups` stage at 2 seeds):
+(28 GPU jobs for the `groups` stage at 2 seeds):
 
 ```bash
 uv run --no-sync --group train python scripts/sweep_push.py plan groups
@@ -762,6 +762,25 @@ Then the next stage from the simplest passing set, for example:
 
 ```bash
 uv run --no-sync --group train python scripts/sweep_push.py submit terms --base simple+gait+motors --seeds 2
+```
+
+Named sets, one config each (`sets`). The stride terms are opt-in (`+stride`, or one of
+`+foot_reach` / `+swing_height`); for example the robot-tested no-step_symmetry rewards, with foot
+reach, with swing height, and with both (4 GPU jobs):
+
+```bash
+uv run --no-sync --group train python scripts/sweep_push.py submit sets --base "base=all-step_symmetry,reach=all-step_symmetry+foot_reach,lift=all-step_symmetry+swing_height,reach-lift=all-step_symmetry+stride" --seeds 1
+```
+
+Stride on top of the saddle-load x2 recipe (2026-12-04): saddle x2 alone, with stride, and with
+stride and each stride term doubled (4 GPU jobs):
+
+```bash
+uv run --no-sync --group train python scripts/sweep_push.py submit weights --base all-step_symmetry+stride --only saddle_load-x2,foot_reach-x2,swing_height-x2 --seeds 1
+```
+
+```bash
+uv run --no-sync --group train python scripts/sweep_push.py submit weights --base all-step_symmetry --only saddle_load-x2 --seeds 1
 ```
 
 The same stages for the steering task (`plan`, `submit` and its options all take `--task`):
