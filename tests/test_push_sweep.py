@@ -15,7 +15,8 @@ ROOT = Path(__file__).resolve().parents[1]
 def test_reward_sets_parse_left_to_right_and_keep_the_core():
     simple = ("track_bike_speed", "failure", "on_line", "saddle_load", "action_rate_l2")
     assert sweep.parse_set("simple") == simple
-    assert sweep.parse_set("simple+gait") == simple + sweep.GROUPS["gait"]
+    gait = tuple(t for t in sweep.GROUPS["gait"] if t != sweep.GLIDE)  # Form has no glide
+    assert sweep.parse_set("simple+gait") == simple + gait
     terms = sweep.parse_set("all-form-arm_effort")
     assert "arm_effort" not in terms and not set(terms) & set(sweep.GROUPS["form"])
     assert sweep.parse_set("core+torque_near_limit") == (
@@ -260,3 +261,81 @@ def test_submit_builds_one_sbatch_job_per_run():
     assert command[command.index("cluster/train.slurm") + 1] == "LAAI-K1-Push-Puky-Steer"
     assert "--env.rewards.saddle-load.weight" in command
     assert "--env.rewards.on-line.weight" not in command
+
+
+def test_glide_stage_varies_the_threshold_with_and_without_the_reward():
+    task = sweep.GLIDE_TASK_ID
+    configs = {c.name: c for c in sweep.make_stage("glide", task=task)}
+    assert set(configs) == {
+        f"glide{v:g}{s}" for v in sweep.GLIDE_SPEEDS for s in ("", "-no-reward")
+    }
+    assert sweep.GLIDE in configs["glide0.8"].terms
+    assert sweep.GLIDE not in configs["glide0.8-no-reward"].terms
+    assert "both_feet_off" in configs["glide0.8-no-reward"].terms  # still on below 0.4 m/s
+    defaults = {t: 1.0 for t in sweep.TASK_TERMS[task]}
+    args = sweep.overrides(configs["glide1-no-reward"], defaults)
+    assert args == [
+        "--env.rewards.glide.weight",
+        "0",
+        "--env.rewards.both-feet-off.params.min-speed",
+        "1",
+        "--env.rewards.feet-air-time.params.min-speed",
+        "1",
+        "--env.rewards.glide.params.min-speed",
+        "1",
+    ]
+    with pytest.raises(ValueError):
+        sweep.make_stage("glide", task=sweep.FORM_TASK_ID)  # Form never glides
+    steer_glide = sweep.make_stage("glide", task=sweep.STEER_GLIDE_TASK_ID)
+    assert all(sweep.TURN in c.terms and "on_line" not in c.terms for c in steer_glide)
+    assert sweep.GLIDE not in sweep.parse_set("all", sweep.STEER_TASK_ID)
+
+
+def test_glide_tasks_rewards_match_the_sweep():
+    pytest.importorskip("mjlab")
+    from experiments.push import task as push
+
+    for task, steer in ((push.GLIDE_TASK_ID, False), (push.STEER_GLIDE_TASK_ID, True)):
+        rewards = push.push_env_cfg(steer=steer, glide=True).rewards
+        assert set(rewards) == set(sweep.TASK_TERMS[task])
+        assert rewards["both_feet_off"].func is push.both_feet_off_slow
+        assert rewards["feet_air_time"].func is push.feet_air_time_glide
+        thresholds = {n for n, t in rewards.items() if "min_speed" in t.params}
+        assert {n.replace("_", "-") for n in thresholds} == set(sweep.GLIDE_THRESHOLD_TERMS)
+    assert (sweep.GLIDE_TASK_ID, sweep.STEER_GLIDE_TASK_ID) == (
+        push.GLIDE_TASK_ID,
+        push.STEER_GLIDE_TASK_ID,
+    )
+
+
+def test_gates_allow_both_feet_off_only_from_the_glide_speed():
+    rows = [_row(0.0), _row(0.2), _row(0.8, both_feet_off_share=0.6, glide_share=0.55)]
+    gliding = sweep.judge({"policy": rows, "glide_speed_mps": 0.5})
+    assert gliding["passed"], gliding["failures"]
+    assert gliding["max_glide_share"] == 0.55
+    assert not sweep.judge({"policy": rows})["passed"]  # no threshold: hopping, as before
+    slow = [_row(0.0), _row(0.2, both_feet_off_share=0.4), rows[2]]
+    hopping = sweep.judge({"policy": slow, "glide_speed_mps": 0.5})
+    assert hopping["failures"] == ["hops at 0.2 m/s (40% feet off)"]
+
+
+def test_gates_check_the_figure_eight():
+    course = {"finished_fraction": 1.0, "cross_track_mean_m": 0.2}
+    report = {"policy": [_row(0.0), _row(0.2)], "figure_eight": {"policy": course}}
+    good = sweep.judge(report)
+    assert good["passed"] and good["figure_eight_cross_track_m"] == 0.2
+    course.update(finished_fraction=0.5, cross_track_mean_m=0.8)
+    bad = sweep.judge(report)
+    assert bad["failures"] == ["figure 8: 50% finish", "figure 8: 0.80 m off the path"]
+
+
+def test_gliding_rows_judge_the_mean_speed():
+    swinging = _row(1.2, speed_error_mps=0.5, mean_speed_mps=1.1, both_feet_off_share=0.5)
+    report = {"policy": [_row(0.0), _row(0.2), swinging], "glide_speed_mps": 0.8}
+    judged = sweep.judge(report)
+    assert judged["passed"], judged["failures"]  # 0.1 m/s off on average, within 30%
+    assert judged["quality"] == pytest.approx((0.9 + (1 - 0.1 / 1.2)) / 2)
+    slow = dict(swinging, mean_speed_mps=0.6)
+    assert sweep.judge({**report, "policy": [slow]})["failures"] == [
+        "speed at 1.2 m/s off by 0.60 m/s"
+    ]

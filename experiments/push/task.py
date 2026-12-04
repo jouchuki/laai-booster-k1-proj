@@ -26,6 +26,13 @@ A fourth task steers, like the walk policy following a joystick:
     The turn rate is capped at MAX_CURVATURE times the commanded speed: the bike only turns
     while it rolls, and the arms (hands welded to the grips) turn the bar about 17 deg at
     most before nearing the torque limit (see experiments/push/README.md).
+
+Two more let the robot glide, both feet up, once the bike rolls fast enough:
+
+  * LAAI-K1-Push-Puky-Glide: the Form task with the speed range widened to 1 m/s, the
+    both-feet-off penalty applied only below GLIDE_SPEED of bike speed, and a `glide` reward
+    for both feet up above it while the command is that fast too.
+  * LAAI-K1-Push-Puky-Steer-Glide: the same changes on the Steer task.
 """
 
 from __future__ import annotations
@@ -44,6 +51,7 @@ from mjlab.managers.metrics_manager import MetricsTermCfg
 from mjlab.managers.observation_manager import ObservationTermCfg
 from mjlab.managers.reward_manager import RewardTermCfg
 from mjlab.managers.scene_entity_config import SceneEntityCfg
+from mjlab.managers.termination_manager import TerminationTermCfg
 from mjlab.sensor import ContactMatch, ContactSensorCfg
 from mjlab.tasks.registry import register_mjlab_task
 from mjlab.tasks.velocity import mdp as velocity_mdp
@@ -51,7 +59,12 @@ from mjlab.tasks.velocity.mdp import UniformVelocityCommandCfg
 from mjlab.tasks.velocity.mdp.velocity_command import UniformVelocityCommand
 from mjlab.utils.lab_api.math import matrix_from_quat, quat_apply_inverse, wrap_to_pi
 
-from experiments.push.runner import PushRunner, PushSteerRunner
+from experiments.push.runner import (
+    PushGlideRunner,
+    PushRunner,
+    PushSteerGlideRunner,
+    PushSteerRunner,
+)
 from experiments.sit import task as sit
 from experiments.sit_free import task as free
 from experiments.sit_free.runner import PolicyInitRunnerCfg
@@ -62,6 +75,8 @@ SIMPLE_TASK_ID = "LAAI-K1-Push-Puky-Simple"
 SHAPED_TASK_ID = "LAAI-K1-Push-Puky-Shaped"
 FORM_TASK_ID = "LAAI-K1-Push-Puky-Form"
 STEER_TASK_ID = "LAAI-K1-Push-Puky-Steer"
+GLIDE_TASK_ID = "LAAI-K1-Push-Puky-Glide"
+STEER_GLIDE_TASK_ID = "LAAI-K1-Push-Puky-Steer-Glide"
 COMMAND = "twist"  # the walk task's command name, so mjlab's velocity terms work unchanged
 
 # --- Saddle randomization (per episode) --------------------------------------------------------
@@ -111,6 +126,47 @@ STEER_STAGES = [
 ]
 TURN_STD = 0.1  # rad/s: not turning on a 0.15 rad/s command earns 11% of the tracking reward
 TURN_FILTER_S = 0.5  # as SPEED_FILTER_S: each push-off also rocks the bike's heading
+
+# --- Gliding (the Glide tasks) -------------------------------------------------------------------
+# Below this bike speed both feet up costs (`both_feet_off`), as in the other tasks; from it,
+# both feet up is allowed and, while the command is at least this fast too, rewarded (`glide`).
+# The air-time reward pays in full while gliding, so a long glide is not worth less than short
+# hops. As a glide slows below this speed, both feet up turns into a cost again: the robot is
+# meant to put its feet down before the bike gets too slow to balance. A starting guess,
+# overridable per run: --env.rewards.<term>.params.min-speed for both-feet-off, glide and
+# feet-air-time (keep the three equal; the sweep's glide stage does).
+GLIDE_SPEED = 0.8  # m/s
+# Slow, quick and gliding speeds in one policy: the commands widen to 1 m/s at iteration 2500
+# and 1.5 m/s at 3500 (GLIDE_ITERATIONS in all), and the turn rate with them (the curvature
+# cap allows 0.75 rad/s at 1.5 m/s; the range stops at 0.5).
+GLIDE_STAGES = [
+    *SPEED_STAGES,
+    {"step": 2500 * 24, "lin_vel_x": (0.15, 1.0)},
+    {"step": 3500 * 24, "lin_vel_x": (0.15, 1.5)},
+]
+STEER_GLIDE_STAGES = [
+    *STEER_STAGES,
+    {**GLIDE_STAGES[2], "ang_vel_z": (-0.5, 0.5)},
+    {**GLIDE_STAGES[3], "ang_vel_z": (-0.5, 0.5)},
+]
+GLIDE_ITERATIONS = 5000
+# A glide trades speed for rest: push above the command, glide down below it, push again. So the
+# Glide tasks track the speed averaged over about 2 s instead of 0.5 s, with a tolerance of 20%
+# of the command (never below SPEED_STD).
+GLIDE_SPEED_FILTER_S = 2.0
+GLIDE_SPEED_STD_RATIO = 0.2
+# Seated: the saddle carries the weight, the body balances.
+GLIDE_SADDLE_LOAD_WEIGHT = 2.0  # twice the other tasks'
+# Arms steer, the body balances. Opposite shoulder-pitch torques turn the bar (README,
+# Steering); the same torque on both shoulders, shoulder roll and the elbows only push, pull or
+# lean on it. Those cost GLIDE_ARM_EFFORT_WEIGHT per Nm^2, five times the other tasks' arm_effort;
+# steering keeps the old cost (STEER_EFFORT_SHARE of it): about 0.24 per second at full lock.
+GLIDE_ARM_EFFORT_WEIGHT = -5e-3
+STEER_EFFORT_SHARE = 0.2
+# No motor past 90% of its limit, the robot's own stop: reaching it ends the episode as a fall,
+# after the first second (settling into the saddle briefly spikes the torque).
+TORQUE_STOP_FRACTION = 0.9
+TORQUE_STOP_AFTER_S = 1.0
 
 # --- Riding form (the Form task) ---------------------------------------------------------------
 # Legs: how far each knee and foot is outward of its hip, across the bike (m; positive is away
@@ -228,9 +284,12 @@ class track_bike_speed:
     def reset(self, env_ids=None) -> None:
         self.filtered[slice(None) if env_ids is None else env_ids] = 0.0
 
-    def __call__(self, env, std: float, tau: float) -> torch.Tensor:
+    def __call__(self, env, std: float, tau: float, std_ratio: float = 0.0) -> torch.Tensor:
+        """`std_ratio`: the tolerance grows to this share of the command when that is larger."""
         self.filtered += min(1.0, env.step_dt / tau) * (bike_speed(env) - self.filtered)
-        return torch.exp(-torch.square((speed_command(env) - self.filtered) / std))
+        command = speed_command(env)
+        tolerance = torch.clamp(std_ratio * command.abs(), min=std)
+        return torch.exp(-torch.square((command - self.filtered) / tolerance))
 
 
 class track_bike_turn_rate:
@@ -275,6 +334,65 @@ def _feet_down(env) -> torch.Tensor:
 
 def both_feet_off(env) -> torch.Tensor:
     return (~_feet_down(env).any(-1)).float()
+
+
+def both_feet_off_slow(env, min_speed: float) -> torch.Tensor:
+    """Both feet in the air while the bike is slower than `min_speed` (m/s): hopping."""
+    return both_feet_off(env) * (bike_speed(env) < min_speed).float()
+
+
+def glide(env, min_speed: float) -> torch.Tensor:
+    """Both feet in the air while the bike, and the command, are at least `min_speed` (m/s)."""
+    fast = (bike_speed(env) >= min_speed) & (speed_command(env) >= min_speed)
+    return both_feet_off(env) * fast.float()
+
+
+def feet_air_time_glide(env, min_speed: float, **params) -> torch.Tensor:
+    """mjlab's feet_air_time, but paid in full (one per foot) while gliding (`glide`).
+
+    feet_air_time pays a foot only while it has been in the air for 0.05-0.5 s, so a glide would
+    stop earning it after half a second and the robot would gain by landing early: short
+    hop-glides would beat long glides. While gliding, each foot counts as in that range.
+    """
+    base = velocity_mdp.feet_air_time(env, **params)
+    feet = float(_feet_down(env).shape[-1])
+    return torch.where(glide(env, min_speed) > 0, torch.full_like(base, feet), base)
+
+
+def _arm_torques(env) -> dict[str, torch.Tensor]:
+    """Arm motor torques (Nm) by joint name, both sides: {name: [worlds, 2 (left, right)]}."""
+    robot = env.scene["robot"]
+    index = getattr(env, "_laai_arm_index", None)
+    if index is None:
+        names = [n.rsplit("/", 1)[-1] for n in robot.actuator_names]
+        joints = ("shoulder_pitch", "shoulder_roll", "elbow_pitch", "elbow_yaw")
+        index = {
+            joint: [
+                next(i for i, n in enumerate(names) if f"{side}_{joint}" in n)
+                for side in ("left", "right")
+            ]
+            for joint in joints
+        }
+        env._laai_arm_index = index
+    force = robot.data.actuator_force
+    return {joint: force[:, ids] for joint, ids in index.items()}
+
+
+def arm_effort_except_steering(env, steer_share: float) -> torch.Tensor:
+    """Squared arm torque (Nm^2), with steering (opposite shoulder-pitch torques) counted at
+    `steer_share` only. The rest pushes, pulls or leans on the bar: balance the body should do."""
+    torques = _arm_torques(env)
+    left, right = torques["shoulder_pitch"].unbind(-1)
+    same = (left + right).square() / 2  # both shoulders the same way: pushing or pulling
+    steer = (left - right).square() / 2  # opposite: turning the bar
+    rest = sum(torques[j].square().sum(-1) for j in ("shoulder_roll", "elbow_pitch", "elbow_yaw"))
+    return same + rest + steer_share * steer
+
+
+def torque_stop(env, fraction: float, after_s: float) -> torch.Tensor:
+    """Any motor above `fraction` of its limit, once the episode is `after_s` old."""
+    settled = env.episode_length_buf * env.step_dt >= after_s
+    return settled & (torque_ratio(env).max(-1).values > fraction)
 
 
 def feet_on_floor_when_still(env) -> torch.Tensor:
@@ -710,6 +828,51 @@ def steer_rewards(control_dt: float) -> dict[str, RewardTermCfg]:
     return rewards
 
 
+def glide_rewards(rewards: dict[str, RewardTermCfg]) -> dict[str, RewardTermCfg]:
+    """Form or Steer rewards, changed for gliding (see the Gliding constants).
+
+    Terms keep their names, so the sweep's sets and groups apply unchanged.
+    """
+    rewards = dict(rewards)
+    threshold = {"min_speed": GLIDE_SPEED}
+    rewards["track_bike_speed"] = dataclasses.replace(
+        rewards["track_bike_speed"],
+        params={"std": SPEED_STD, "tau": GLIDE_SPEED_FILTER_S, "std_ratio": GLIDE_SPEED_STD_RATIO},
+    )
+    rewards["saddle_load"] = dataclasses.replace(
+        rewards["saddle_load"], weight=GLIDE_SADDLE_LOAD_WEIGHT
+    )
+    rewards["arm_effort"] = RewardTermCfg(
+        func=arm_effort_except_steering,
+        weight=GLIDE_ARM_EFFORT_WEIGHT,
+        params={"steer_share": STEER_EFFORT_SHARE},
+    )
+    rewards["both_feet_off"] = dataclasses.replace(
+        rewards["both_feet_off"], func=both_feet_off_slow, params=dict(threshold)
+    )
+    rewards["feet_air_time"] = dataclasses.replace(
+        rewards["feet_air_time"],
+        func=feet_air_time_glide,
+        params={**rewards["feet_air_time"].params, **threshold},
+    )
+    # Worth as much as the step_symmetry reward it gives up while both feet are in the air.
+    rewards["glide"] = RewardTermCfg(func=glide, weight=0.5, params=dict(threshold))
+    return rewards
+
+
+def torque_stop_termination() -> TerminationTermCfg:
+    return TerminationTermCfg(
+        func=torque_stop,
+        params={"fraction": TORQUE_STOP_FRACTION, "after_s": TORQUE_STOP_AFTER_S},
+    )
+
+
+def glide_share(env) -> torch.Tensor:
+    """Both feet up with the bike at GLIDE_SPEED or faster (metric; the reward's own threshold
+    may differ when overridden)."""
+    return both_feet_off(env) * (bike_speed(env) >= GLIDE_SPEED).float()
+
+
 def trunk_bike_yaw_deg(env) -> torch.Tensor:
     return torch.rad2deg(trunk_yaw_pitch_to_bike(env)[0].abs())
 
@@ -739,10 +902,17 @@ def bike_collision_sensor() -> ContactSensorCfg:
 
 
 def push_env_cfg(
-    shaped: bool = False, play: bool = False, form: bool = False, steer: bool = False
+    shaped: bool = False,
+    play: bool = False,
+    form: bool = False,
+    steer: bool = False,
+    glide: bool = False,
 ) -> ManagerBasedRlEnvCfg:
     """The push task; `steer` (the Steer task) adds the turn rate to the command and the Form
-    rewards, swapping the straight line for it (`shaped` and `form` are then implied)."""
+    rewards, swapping the straight line for it (`shaped` and `form` are then implied).
+    `glide` (the Glide tasks) widens the speeds to 1 m/s and lets both feet leave the floor
+    from GLIDE_SPEED (`form` is then implied too)."""
+    form = form or glide
     # The free bike, its fall limits (bike 20 deg, trunk 35 deg) and the critic's bike state.
     cfg = free.free_sit_env_cfg(play=play)
     # Air time per foot, for the stepping reward and the step count.
@@ -753,7 +923,12 @@ def push_env_cfg(
     if not play:
         cfg.episode_length_s = 20.0  # a few speed changes per episode
 
-    stages = STEER_STAGES if steer else [{**s, "ang_vel_z": (0.0, 0.0)} for s in SPEED_STAGES]
+    if steer:
+        velocity_stages = STEER_GLIDE_STAGES if glide else STEER_STAGES
+        stages = velocity_stages
+    else:
+        velocity_stages = GLIDE_STAGES if glide else SPEED_STAGES
+        stages = [{**s, "ang_vel_z": (0.0, 0.0)} for s in velocity_stages]
     stage = stages[-1] if play else stages[0]
     command_cls = BikeTurnCommandCfg if steer else UniformVelocityCommandCfg
     cfg.commands = {
@@ -825,12 +1000,15 @@ def push_env_cfg(
         cfg.rewards = form_rewards(control_dt)
     else:
         cfg.rewards = shaped_rewards(control_dt) if shaped else simple_rewards(control_dt)
+    if glide:
+        cfg.rewards = glide_rewards(cfg.rewards)
+        cfg.terminations["torque_stop"] = torque_stop_termination()
     if not play:
         cfg.curriculum["command_vel"] = CurriculumTermCfg(
             func=velocity_mdp.commands_vel,
             params={
                 "command_name": COMMAND,
-                "velocity_stages": STEER_STAGES if steer else SPEED_STAGES,
+                "velocity_stages": velocity_stages,
             },
         )
     if steer:  # no straight line: heading against the commanded one instead
@@ -849,6 +1027,7 @@ def push_env_cfg(
             "turn_rate_error_rad_s": MetricsTermCfg(func=turn_rate_error),
             **course,
             "both_feet_off": MetricsTermCfg(func=both_feet_off),
+            "glide_share": MetricsTermCfg(func=glide_share),
             "foot_slip_m_s": MetricsTermCfg(func=foot_slip_speed),
             "torque_ratio_max": MetricsTermCfg(func=torque_ratio_max, reduce="max"),
             "torque_above_90": MetricsTermCfg(func=torque_above_90),
@@ -874,11 +1053,11 @@ def push_env_cfg(
     return cfg
 
 
-def push_runner_cfg():
+def push_runner_cfg(iterations: int = 3000):
     base = sit.k1_sit_ppo_runner_cfg()
     cfg = PolicyInitRunnerCfg(**{f.name: getattr(base, f.name) for f in fields(base)})
     cfg.experiment_name = "laai_push"
-    cfg.max_iterations = 3000
+    cfg.max_iterations = iterations
     return cfg
 
 
@@ -901,3 +1080,14 @@ register_mjlab_task(
     rl_cfg=push_runner_cfg(),
     runner_cls=PushSteerRunner,
 )
+for _task_id, _steer, _runner in (
+    (GLIDE_TASK_ID, False, PushGlideRunner),
+    (STEER_GLIDE_TASK_ID, True, PushSteerGlideRunner),
+):
+    register_mjlab_task(
+        task_id=_task_id,
+        env_cfg=push_env_cfg(steer=_steer, glide=True),
+        play_env_cfg=push_env_cfg(play=True, steer=_steer, glide=True),
+        rl_cfg=push_runner_cfg(GLIDE_ITERATIONS),
+        runner_cls=_runner,
+    )
