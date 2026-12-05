@@ -16,7 +16,16 @@ balance through the handlebar from the first moment.
     still, the bike upright and on its line.
 
 Six tasks, each changing one thing against LAAI-K1-Push-Puky-David-Glide-Tucked (VARIANTS).
-All are untested in training.
+
+Trained on Hex, 2026-12-04 (3,000 iterations each), six of the six with a pose kept the feet
+up for all 20 s of the evaluation and travelled about 30 m: they did not coast. Swinging the
+handlebar about +-25 deg at about 1 Hz (steering speed 4.2 rad/s rms, against about 1 rad/s
+for the riding policies' balance) drove the bike forward, from 1.5 to 2.4 m/s, like a plasma
+car. Only the still-legs task coasted, about 6 m before it stopped. The second glide set
+(the *_no_push variants) closes that: a penalty on the steering speed, and the episode ends
+once the bike is 0.2 m/s faster than when the feet had to be up (the end of the
+grace period: a kick off the floor before that is a real push). Each changes one thing against
+LAAI-K1-Push-Puky-David-Glide-Tucked-No-Steer-Push.
 """
 
 from __future__ import annotations
@@ -47,6 +56,11 @@ FORWARD_POSE = {"hip_pitch": -0.4, "knee_pitch": -0.3}
 EVAL_START_SPEEDS = (1.0, 1.5, 2.0)
 EVAL_WHEEL_FRICTION_NM = 0.3  # the middle of the training range, the same for every run
 EVAL_SECONDS = 20.0
+# The second set. A steering speed of 4.2 rad/s (the handlebar swing) costs 0.1 * 4.2^2 = 1.8
+# per second, more than the 1.5 m/s glide earns; the riding policies' balance (about 1 rad/s)
+# costs 0.1 per second.
+STEER_PENALTY = 0.1
+MAX_SPEED_GAIN = 0.2  # m/s over the speed at the end of the grace period
 
 
 # --- Rewards and terminations --------------------------------------------------------------------
@@ -89,6 +103,21 @@ def glide_over(env, speed: float, grace_s: float) -> torch.Tensor:
     return (push.bike_speed(env) < speed) & _after_grace(env, grace_s)
 
 
+def sped_up(env, gain: float, grace_s: float) -> torch.Tensor:
+    """The bike is `gain` faster than when the grace period ended. A coasting bike only slows
+    down: getting faster with the feet up takes something else, such as swinging the handlebar.
+    A kick off the floor during the grace period (feet still allowed down) is a real push, so
+    the reference is the speed at the end of it, not the start speed."""
+    speed = push.bike_speed(env)
+    in_grace = ~_after_grace(env, grace_s)
+    ref = getattr(env, "_glide_reference_speed", None)
+    if ref is None or ref.shape != speed.shape:
+        ref = speed.clone()
+        env._glide_reference_speed = ref
+    ref.copy_(torch.where(in_grace, speed, ref))
+    return (speed > ref + gain) & ~in_grace
+
+
 @dataclass(frozen=True)
 class Variant:
     task_id: str
@@ -97,6 +126,8 @@ class Variant:
     end_on_touch: bool = True
     start_speeds: tuple[float, float] = START_SPEEDS
     eval_speeds: tuple[float, ...] = EVAL_START_SPEEDS
+    steer_penalty: float = 0.0  # weight on the steering speed squared
+    max_speed_gain: float | None = None  # m/s of speed gained that ends the episode
 
 
 _ID = "LAAI-K1-Push-Puky-David-Glide-"
@@ -113,6 +144,30 @@ VARIANTS = {
     "fast": Variant(
         _ID + "Tucked-Up-To-2-5mps", start_speeds=(0.8, 2.5), eval_speeds=(1.0, 1.5, 2.0, 2.5)
     ),
+    # The second set: no driving the bike with the handlebar. The base is tucked_no_push.
+    "tucked_no_push": Variant(
+        _ID + "Tucked-No-Steer-Push", steer_penalty=STEER_PENALTY, max_speed_gain=MAX_SPEED_GAIN
+    ),
+    "still_no_push": Variant(
+        _ID + "Still-Legs-No-Steer-Push",
+        pose=None,
+        start_posed_share=0.0,
+        steer_penalty=STEER_PENALTY,
+        max_speed_gain=MAX_SPEED_GAIN,
+    ),
+    "forward_no_push": Variant(
+        _ID + "Legs-Forward-No-Steer-Push",
+        pose=FORWARD_POSE,
+        steer_penalty=STEER_PENALTY,
+        max_speed_gain=MAX_SPEED_GAIN,
+    ),
+    # A third of the penalty: does balance need more steering than the base allows?
+    "tucked_no_push_soft": Variant(
+        _ID + "Tucked-No-Steer-Push-Soft", steer_penalty=0.03, max_speed_gain=MAX_SPEED_GAIN
+    ),
+    # Each fix alone.
+    "tucked_steer_only": Variant(_ID + "Tucked-Steer-Penalty", steer_penalty=STEER_PENALTY),
+    "tucked_gain_only": Variant(_ID + "Tucked-No-Speed-Gain", max_speed_gain=MAX_SPEED_GAIN),
 }
 
 
@@ -145,6 +200,10 @@ def glide_rewards(variant: Variant, control_dt: float) -> dict[str, RewardTermCf
         )
     if not variant.end_on_touch:
         rewards["foot_on_floor"] = RewardTermCfg(func=feet_on_floor_share, weight=-2.0)
+    if variant.steer_penalty:
+        rewards["steer_rate"] = RewardTermCfg(
+            func=david.steer_rate_l2, weight=-variant.steer_penalty
+        )
     return rewards
 
 
@@ -174,6 +233,11 @@ def glide_env_cfg(name: str, play: bool = False):
     cfg.terminations["glide_over"] = TerminationTermCfg(
         func=glide_over, params={"speed": GLIDE_END_SPEED, "grace_s": GRACE_S}
     )
+    if variant.max_speed_gain is not None:
+        cfg.terminations["sped_up"] = TerminationTermCfg(
+            func=sped_up, params={"gain": variant.max_speed_gain, "grace_s": GRACE_S}
+        )
+    cfg.metrics["steer_rate_rad_s"] = MetricsTermCfg(func=david.steer_rate)
     cfg.metrics["arm_torque_ratio"] = MetricsTermCfg(func=push.arm_torque_ratio_mean)
     cfg.metrics["leg_joint_speed_rad_s"] = MetricsTermCfg(func=push.leg_joint_speed)
     cfg.metrics["feet_on_floor_share"] = MetricsTermCfg(func=feet_on_floor_share)
@@ -201,12 +265,20 @@ def _glide(env, policy, device, num_envs, seed, speed) -> dict:
     longest, run = torch.zeros_like(glided), torch.zeros_like(glided)
     totals = {
         name: torch.zeros(num_envs, device=device)
-        for name in ("feet_off", "lower_foot", "leg_speed", "arm_torque", "torque_above_90")
+        for name in (
+            "feet_off",
+            "lower_foot",
+            "leg_speed",
+            "arm_torque",
+            "torque_above_90",
+            "steer_rate2",
+        )
     }
+    gain = torch.zeros(num_envs, device=device)  # the most the bike got faster than `speed`
     arm_max = torch.zeros(num_envs, device=device)
     ended = {
         name: torch.zeros(num_envs, dtype=torch.bool, device=device)
-        for name in ("bike_fell", "fell_off_seat", "foot_touched", "glide_over")
+        for name in ("bike_fell", "fell_off_seat", "foot_touched", "glide_over", "sped_up")
     }
     for _ in range(env.max_episode_length):
         actions = zero if policy is None else policy(TensorDict(obs, batch_size=[num_envs]))
@@ -229,6 +301,8 @@ def _glide(env, policy, device, num_envs, seed, speed) -> dict:
         totals["leg_speed"] += on * push.leg_joint_speed(env)
         totals["arm_torque"] += on * push.arm_torque_ratio_mean(env)
         totals["torque_above_90"] += on * push.torque_above_90(env)
+        totals["steer_rate2"] += on * david.steer_rate_l2(env)
+        gain = torch.where(live, torch.maximum(gain, push.bike_speed(env) - speed), gain)
         arm_max = torch.where(
             live, torch.maximum(arm_max, push.arm_torque_ratio(env).max(-1).values), arm_max
         )
@@ -245,6 +319,9 @@ def _glide(env, policy, device, num_envs, seed, speed) -> dict:
         "fall_fraction": float((ended["bike_fell"] | ended["fell_off_seat"]).float().mean()),
         "foot_touched_fraction": float(ended["foot_touched"].float().mean()),
         "rolled_out_fraction": float(ended["glide_over"].float().mean()),
+        "sped_up_fraction": float(ended["sped_up"].float().mean()),
+        "max_speed_gain_mps": float(gain.mean()),
+        "steer_rate_rms_rad_s": mean["steer_rate2"] ** 0.5,
         "feet_off_share": mean["feet_off"],
         "lower_foot_height_cm": 100.0 * mean["lower_foot"],
         "leg_joint_speed_rad_s": mean["leg_speed"],

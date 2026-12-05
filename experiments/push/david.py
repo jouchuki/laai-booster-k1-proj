@@ -79,6 +79,9 @@ STATIC_FINETUNE_TASK_ID = "LAAI-K1-Push-Puky-David-Shaped-1-5mps-Static-Lift-Fin
 RIDE_CATCH_TASK_ID = "LAAI-K1-Push-Puky-David-Shaped-1-5mps-Ride-Catch"
 ELENA_RIDE_CATCH_TASK_ID = "LAAI-K1-Push-Puky-David-Elena-18-1-5mps-Ride-Catch"
 ELENA_HOLD_TASK_ID = "LAAI-K1-Push-Puky-David-Elena-18-Terms-Up-To-2-5mps-Lift-Hold"
+STATIC_CATCH_TASK_ID = "LAAI-K1-Push-Puky-David-Shaped-1-5mps-Static-Lift-Catch"
+STATIC_CATCH_FINETUNE_TASK_ID = "LAAI-K1-Push-Puky-David-Shaped-1-5mps-Static-Catch-Finetune"
+STATIC_CATCH_STEER_TASK_ID = "LAAI-K1-Push-Puky-David-Shaped-1-5mps-Static-Lift-Catch-Steer"
 MAX_ITERATIONS = 4000  # 1,000 more than the other push tasks: more speed stages
 
 # --- Speeds --------------------------------------------------------------------------------------
@@ -240,6 +243,17 @@ class LiftCommandCfg(UniformVelocityCommandCfg):
 def lifting(env) -> torch.Tensor:
     """Whether the lift flag is on; never in a task without the button."""
     return env.command_manager.get_command(push.COMMAND)[:, LIFT_SLOT] > 0.5
+
+
+def steer_rate(env) -> torch.Tensor:
+    """The bike's steering speed (rad/s). Balancing while riding takes about 1 rad/s rms; the
+    first glide policies swung the handlebar at 4 rad/s to drive the bike forward."""
+    bike = env.scene["bike"]
+    return bike.data.joint_vel[:, bike.joint_names.index("steer")].abs()
+
+
+def steer_rate_l2(env) -> torch.Tensor:
+    return steer_rate(env).square()
 
 
 def foot_height(env) -> torch.Tensor:
@@ -474,6 +488,7 @@ class Variant:
     lift_rate: float = LIFT_RATE
     rolling_start_share: float = 0.0
     start_pose_share: float = 0.0  # of the rolling starts, with the legs already tucked up
+    steer_penalty: float = 0.0  # weight on the steering speed squared (glide.STEER_PENALTY)
 
 
 VARIANTS = {
@@ -609,6 +624,65 @@ VARIANTS = {
         rolling_start_share=ROLLING_START_SHARE,
         start_pose_share=0.5,
     ),
+    # The fourth set: the static lift (the best lift of the third set) also catches a glide.
+    # Half of the rolling starts begin with the legs tucked, as ride_catch, so one policy rides,
+    # lifts on the button and picks the ride up from a glide.
+    "static_catch": Variant(
+        STATIC_CATCH_TASK_ID,
+        shaped_static_rewards,
+        tuple(FAST_STAGES),
+        True,
+        (0.0, 0.5, 1.0, 1.5),
+        (1.0, 1.5),
+        iterations=4000,
+        eval_seconds=15.0,
+        eval_warmup_s=5.0,
+        eval_lift_start_s=8.0,
+        eval_lift_seconds=4.0,
+        lift_seconds=HOLD_LIFT_SECONDS,
+        lift_rate=HOLD_LIFT_RATE,
+        rolling_start_share=ROLLING_START_SHARE,
+        start_pose_share=0.5,
+    ),
+    # The same from the static-lift run's last checkpoint (--agent.init-policy-from), at every
+    # speed from the start.
+    "static_catch_finetune": Variant(
+        STATIC_CATCH_FINETUNE_TASK_ID,
+        shaped_static_rewards,
+        (FAST_STAGES[0] | {"lin_vel_x": (0.15, 1.5)},),
+        True,
+        (0.0, 0.5, 1.0, 1.5),
+        (1.0, 1.5),
+        iterations=2000,
+        eval_seconds=15.0,
+        eval_warmup_s=5.0,
+        eval_lift_start_s=8.0,
+        eval_lift_seconds=4.0,
+        lift_seconds=HOLD_LIFT_SECONDS,
+        lift_rate=HOLD_LIFT_RATE,
+        rolling_start_share=ROLLING_START_SHARE,
+        start_pose_share=0.5,
+    ),
+    # static_catch with the glide tasks' steering penalty, so a lift cannot be held up by
+    # swinging the handlebar either.
+    "static_catch_steer": Variant(
+        STATIC_CATCH_STEER_TASK_ID,
+        shaped_static_rewards,
+        tuple(FAST_STAGES),
+        True,
+        (0.0, 0.5, 1.0, 1.5),
+        (1.0, 1.5),
+        iterations=4000,
+        eval_seconds=15.0,
+        eval_warmup_s=5.0,
+        eval_lift_start_s=8.0,
+        eval_lift_seconds=4.0,
+        lift_seconds=HOLD_LIFT_SECONDS,
+        lift_rate=HOLD_LIFT_RATE,
+        rolling_start_share=ROLLING_START_SHARE,
+        start_pose_share=0.5,
+        steer_penalty=0.1,
+    ),
     "elena_hold": Variant(
         ELENA_HOLD_TASK_ID,
         elena_hold_rewards,
@@ -655,6 +729,9 @@ def david_env_cfg(name: str, play: bool = False):
     # Logged in training too: the arms got hot on the robot, and a lift should still the legs.
     cfg.metrics["arm_torque_ratio"] = MetricsTermCfg(func=push.arm_torque_ratio_mean)
     cfg.metrics["leg_joint_speed_rad_s"] = MetricsTermCfg(func=push.leg_joint_speed)
+    cfg.metrics["steer_rate_rad_s"] = MetricsTermCfg(func=steer_rate)
+    if variant.steer_penalty:
+        cfg.rewards["steer_rate"] = RewardTermCfg(func=steer_rate_l2, weight=-variant.steer_penalty)
     return cfg
 
 

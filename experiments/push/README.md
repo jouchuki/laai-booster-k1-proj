@@ -301,7 +301,7 @@ Every push evaluation now also reports `arm_torque_ratio_mean` and `arm_torque_r
 `lift_bike_speed_mps`. The David tasks log the first and third in training too
 (`Episode_Metrics/arm_torque_ratio`, `leg_joint_speed_rad_s`).
 
-**Third set (2026-12-04; untested in training): glide and ride as two policies.** What the
+**Third set (trained 2026-12-04): glide and ride as two policies.** What the
 second set's runs showed (`logs/laai_push/2026-12-04_*`):
 
 - Every run lost its riding when the speed range went past 1.5 m/s at iteration 3,000: at the end
@@ -343,6 +343,49 @@ rolling at the commanded speed.
 | `LAAI-K1-Push-Puky-David-Elena-18-1-5mps-Ride-Catch` | Form's without `step_symmetry` | As above |
 | `LAAI-K1-Push-Puky-David-Shaped-1-5mps-Static-Lift` | Shaped's 15 | One policy with the button: raised feet earn 40% of the lift, still legs the rest |
 | `LAAI-K1-Push-Puky-David-Shaped-1-5mps-Static-Lift-Finetune` | As above | The same from 0.15-1.5 m/s at once, 2,000 iterations, to continue from a checkpoint |
+
+**Fourth set (2026-12-05; untested in training): a glide that coasts, and the static lift
+catching a glide.** What the third set's runs showed (`logs/laai_push/2026-12-0[45]_*glide*`,
+`*ride-catch*`, `*static-lift*`; videos in `logs/laai_push/videos/compare/2026-12-05_*`):
+
+- Six of the seven glide runs did not coast. With the feet 11 cm up for all 20 s of the
+  evaluation they kept the bike at about 1.5 m/s (in the video, from 1.5 up to 2.4 m/s) and
+  travelled about 30 m, by swinging the handlebar about +-25 deg at about 1 Hz, like a plasma
+  car: steering speed 4.2 rad/s rms, against 0.9-1.3 rad/s for the riding policies' balance.
+  Only `Still-Legs` coasted, 6-7 m before it rolled out (after a kick off the floor in the
+  grace period: 1.5 m/s gained in the first second).
+- `Static-Lift` gave the lift asked for: feet off the floor 88% of a 4 s press, 9.4 cm up,
+  the bike slowing (from 1.5 to 0.6 m/s), and the speed command met within 0.1 m/s after it.
+  `Static-Lift-Finetune` (from the first Shaped lift run) lifted less and nearly stopped.
+- The ride-catch runs caught a glide from 1.5 m/s and rode on, but never saw the button: a
+  press makes them fall within a second.
+
+Glide tasks, second set: the base `Tucked-No-Steer-Push` is `Tucked` with a penalty of 0.1 on
+the steering speed squared (the 4.2 rad/s swing costs 1.8 per second, more than the 1.5 the
+glide earns; balance at 1 rad/s costs 0.1) and the episode ending once the bike is 0.2 m/s
+faster than at the end of the grace period. The first `Tucked` policy, run in this task, ends
+in 88% of the episodes after about 3.5 s; the first `Still-Legs` policy rolls out in 94%.
+The evaluation adds `steer_rate_rms_rad_s`, `max_speed_gain_mps` (over the start speed) and
+`sped_up_fraction`.
+
+| Task (`LAAI-K1-Push-Puky-David-Glide-...`) | Against the base |
+|---|---|
+| `Tucked-No-Steer-Push` | The base |
+| `Still-Legs-No-Steer-Push` | No set pose, as `Still-Legs` |
+| `Legs-Forward-No-Steer-Push` | Legs stretched forward |
+| `Tucked-No-Steer-Push-Soft` | A third of the steering penalty (0.03) |
+| `Tucked-Steer-Penalty` | The steering penalty alone |
+| `Tucked-No-Speed-Gain` | The speed-gain end alone |
+
+Ride tasks, fourth set (`david.py`): `Static-Lift` where half of the rolling starts begin with
+the legs tucked, as in the ride-catch tasks, so one policy rides, lifts on the button and picks
+the ride up from a glide.
+
+| Task (`LAAI-K1-Push-Puky-David-Shaped-1-5mps-...`) | Against `Static-Lift` |
+|---|---|
+| `Static-Lift-Catch` | Tucked rolling starts; 4,000 iterations |
+| `Static-Catch-Finetune` | The same from 0.15-1.5 m/s at once, 2,000 iterations, from the `Static-Lift` run's last checkpoint |
+| `Static-Lift-Catch-Steer` | `Static-Lift-Catch` with the glide's steering penalty |
 
 Not used in any task: `alive`, `joint_acc_l2`, `joint_torques_l2`, `bike_tilt_rate` (they
 added little in the free-bike runs) and a swing-foot clearance term (mjlab's needs a terrain

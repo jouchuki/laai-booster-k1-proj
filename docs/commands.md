@@ -779,6 +779,24 @@ sbatch --job-name=static-lift cluster/train.slurm LAAI-K1-Push-Puky-David-Shaped
 sbatch --job-name=static-lift-finetune cluster/train.slurm LAAI-K1-Push-Puky-David-Shaped-1-5mps-Static-Lift-Finetune --agent.init-policy-from logs/laai_push/2026-12-03_19-08-24_david-shaped-fast-lift-button-run1/model_3999.pt --agent.run-name david-static-lift-finetune-run1
 ```
 
+David's fourth set: glides that may not drive the bike by swinging the handlebar (3,000
+iterations), and the static lift that also catches a glide. The finetune starts from the
+third set's static-lift run, which must be in the Hex checkout's `logs/laai_push/`:
+
+```bash
+sbatch --job-name=glide-no-push cluster/train.slurm LAAI-K1-Push-Puky-David-Glide-Tucked-No-Steer-Push --agent.run-name david-glide-no-push-run1
+sbatch --job-name=glide-no-push-s43 cluster/train.slurm LAAI-K1-Push-Puky-David-Glide-Tucked-No-Steer-Push --agent.seed 43 --agent.run-name david-glide-no-push-s43
+sbatch --job-name=glide-still-no-push cluster/train.slurm LAAI-K1-Push-Puky-David-Glide-Still-Legs-No-Steer-Push --agent.run-name david-glide-still-no-push-run1
+sbatch --job-name=glide-forward-no-push cluster/train.slurm LAAI-K1-Push-Puky-David-Glide-Legs-Forward-No-Steer-Push --agent.run-name david-glide-forward-no-push-run1
+sbatch --job-name=glide-no-push-soft cluster/train.slurm LAAI-K1-Push-Puky-David-Glide-Tucked-No-Steer-Push-Soft --agent.run-name david-glide-no-push-soft-run1
+sbatch --job-name=glide-steer-penalty cluster/train.slurm LAAI-K1-Push-Puky-David-Glide-Tucked-Steer-Penalty --agent.run-name david-glide-steer-penalty-run1
+sbatch --job-name=glide-no-speed-gain cluster/train.slurm LAAI-K1-Push-Puky-David-Glide-Tucked-No-Speed-Gain --agent.run-name david-glide-no-speed-gain-run1
+sbatch --job-name=static-catch cluster/train.slurm LAAI-K1-Push-Puky-David-Shaped-1-5mps-Static-Lift-Catch --agent.run-name david-static-catch-run1
+sbatch --job-name=static-catch-s43 cluster/train.slurm LAAI-K1-Push-Puky-David-Shaped-1-5mps-Static-Lift-Catch --agent.seed 43 --agent.run-name david-static-catch-s43
+sbatch --job-name=static-catch-steer cluster/train.slurm LAAI-K1-Push-Puky-David-Shaped-1-5mps-Static-Lift-Catch-Steer --agent.run-name david-static-catch-steer-run1
+sbatch --job-name=static-catch-finetune cluster/train.slurm LAAI-K1-Push-Puky-David-Shaped-1-5mps-Static-Catch-Finetune --agent.init-policy-from logs/laai_push/2026-12-05_05-31-16_david-static-lift-run1/model_3999.pt --agent.run-name david-static-catch-finetune-run1
+```
+
 ### Linux and macOS: CPU smoke run
 
 ```bash
