@@ -1,0 +1,12 @@
+--- git commit ---
+e7848f8b6b1243385e7c76b6c4b7792d02963554
+
+
+--- git status ---
+On branch simple_add_ons
+Your branch is up to date with 'origin/simple_add_ons'.
+
+nothing to commit, working tree clean 
+
+
+--- git diff ---
